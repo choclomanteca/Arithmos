@@ -10,6 +10,10 @@ Atajos: Ctrl+K constantes · Ctrl+E calculadoras · Ctrl+G gráficos · Ctrl+H h
 import re, os, sys, io, json, base64, math, random, copy, string, shutil, subprocess, threading, queue
 from fractions import Fraction
 import unicodedata
+
+# ─── IDENTIDAD DE LA APLICACIÓN ─────────────────────────
+APP_NAME = "Arithmos"  # Cambiá solamente este valor para renombrar la aplicación.
+# ──────────────────────────────────────────────────────
 if hasattr(sys, "set_int_max_str_digits"):
     sys.set_int_max_str_digits(100000)
 try:
@@ -49,7 +53,7 @@ def _asegurar_librerias():
               "Después volvé a ejecutar este archivo.")
     base = (os.environ.get("APPDATA") or os.path.expanduser("~")) if os.name == "nt" else (
         os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin" else (os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")))
-    venv = os.path.join(base, "CalculadoraCW", "venv")
+    venv = os.path.join(base, APP_NAME, "venv")
     vpy = os.path.join(venv, "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
     def reejecutar(py):
         env = dict(os.environ, CW_BOOT="1")
@@ -70,7 +74,7 @@ def _asegurar_librerias():
                 import tkinter as tk
                 from tkinter import ttk
                 self.root = tk.Tk()
-                self.root.title("Calculadora CW — primera ejecución")
+                self.root.title(f"{APP_NAME} — primera ejecución")
                 self.root.geometry("540x170")
                 self.root.resizable(False, False)
                 tk.Label(self.root, text="Preparando la calculadora", font=("Helvetica", 13, "bold")).pack(pady=(14, 2))
@@ -170,17 +174,22 @@ _asegurar_librerias()
 import sympy as sp
 from sympy.parsing.sympy_parser import (parse_expr, standard_transformations,
                                         implicit_multiplication, convert_xor)
+# Tkinter es imprescindible para la interfaz: si falta, mostrar el error real.
 try:
     import tkinter as tk
     from tkinter import font as tkfont, ttk, messagebox, simpledialog, filedialog
-    import numpy as np
-    import matplotlib
-    matplotlib.use("TkAgg")
-    from matplotlib.figure import Figure
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-    from matplotlib.mathtext import MathTextParser
-except ImportError:
-    tk = None
+except ImportError as exc:
+    raise RuntimeError(
+        "No se pudo cargar Tkinter. El ejecutable debe incluir Tcl/Tk."
+    ) from exc
+
+# Dependencias del motor gráfico. No ocultar sus errores convirtiendo tk en None.
+import numpy as np
+import matplotlib
+matplotlib.use("TkAgg")
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.mathtext import MathTextParser
 try:
     from PIL import Image, ImageDraw
     HAVE_PIL = True
@@ -2775,12 +2784,30 @@ def cfg_dir():
         base = os.path.expanduser("~/Library/Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    p = os.path.join(base, "CalculadoraCW")
+
+    marker = os.path.join(base, ".arithmos_data_name")
+
     try:
-        os.makedirs(p, exist_ok=True)
-    except Exception:
-        pass
-    return p
+        with open(marker, "r", encoding="utf-8") as f:
+            previous_name = f.read().strip()
+    except (FileNotFoundError, OSError):
+        previous_name = "CalculadoraCW"
+
+    old_dir = os.path.join(base, previous_name)
+    new_dir = os.path.join(base, APP_NAME)
+
+    if previous_name != APP_NAME and os.path.isdir(old_dir):
+        if not os.path.exists(new_dir):
+            shutil.copytree(old_dir, new_dir)
+        else:
+            shutil.copytree(old_dir, new_dir, dirs_exist_ok=True)
+
+    os.makedirs(new_dir, exist_ok=True)
+
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(APP_NAME)
+
+    return new_dir
 CFG_FILE = os.path.join(cfg_dir(), "config.json")
 DATA_FILE = os.path.join(cfg_dir(), "data.json")
 OLD_FILE = os.path.join(os.path.expanduser("~"), ".calculadora_cw.json")
@@ -2977,7 +3004,7 @@ COMODIDADES
             cl.append(f"\n{cur.upper()}")
         cl.append(f"  {c_['name']}\n      {c_['desc']}")
     t.append(("Calculadoras", "\n".join(cl)))
-    t.append(("Personalización", """MENÚS
+    t.append(("Personalización", f"""MENÚS
   Tema: 14 temas (y uno secreto). Cada tema puede traer su estilo, orejitas o fuente; al cambiar de tema volvés a lo tuyo.
   Teclas: estilo (Redondeado, Píldora, Plano, Biselado, Elevado, Pixel, Neón), decoración (orejitas de gato, conejo u osito),
           fuente de las teclas (Serif, Sans, Mono, Redondeada, Manuscrita, Pixel si está disponible)
@@ -2994,7 +3021,7 @@ CONFIGURACIÓN (Ctrl+,)
   Datos: borrar historial, variables o funciones; formatear todo (borra todo lo guardado, incluido lo desbloqueado)
 
 DÓNDE SE GUARDA TODO
-  Windows: %APPDATA%\\CalculadoraCW · macOS: ~/Library/Application Support/CalculadoraCW · Linux: ~/.config/CalculadoraCW
+  Windows: %APPDATA%\\{APP_NAME} · macOS: ~/Library/Application Support/{APP_NAME} · Linux: ~/.config/{APP_NAME}
   config.json (apariencia y ajustes) y data.json (historial, variables y funciones). Se guardan solos.
 
 MODO ANGULAR
@@ -3137,7 +3164,7 @@ def load_val(s):
 class Calc:
     def __init__(self, root):
         self.root = root
-        root.title("Calculadora CW")
+        root.title(APP_NAME)
         self.set = load_settings()
         data = load_json(DATA_FILE) or {}
         self.funcs = data.get("funcs", {})
