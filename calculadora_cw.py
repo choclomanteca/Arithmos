@@ -10,18 +10,16 @@ Atajos: Ctrl+K constantes · Ctrl+E calculadoras · Ctrl+G gráficos · Ctrl+H h
 import re, os, sys, io, json, base64, math, random, copy, string, shutil, subprocess, threading, queue
 from fractions import Fraction
 import unicodedata
-
-# ─── IDENTIDAD DE LA APLICACIÓN ─────────────────────────
-APP_NAME = "Arithmos"  # Cambiá solamente este valor para renombrar la aplicación.
-# ──────────────────────────────────────────────────────
 if hasattr(sys, "set_int_max_str_digits"):
-    sys.set_int_max_str_digits(100000)
+    sys.set_int_max_str_digits(100000)      # Python 3.11+ limita str(int) a 4300 cifras
 try:
-    threading.stack_size(32 * 1024 * 1024)
+    threading.stack_size(32 * 1024 * 1024)   # sympy es recursivo: hilos con pila grande
 except Exception:
     pass
-#§ primer arranque: librerías
+
+# ------------------------------------------------ primer arranque: librerías ---
 def _asegurar_librerias():
+    """Si falta alguna librería, la instala con pip (mostrando el progreso) y sigue. Se ejecuta antes de importarlas."""
     import importlib
     import importlib.util
     import queue
@@ -29,11 +27,12 @@ def _asegurar_librerias():
     import time
     req = (("sympy", "sympy"), ("numpy", "numpy"), ("matplotlib", "matplotlib"), ("PIL", "pillow"))
     faltan = [pk for mod, pk in req if importlib.util.find_spec(mod) is None]
-    forzar_venv = os.environ.get("CW_FORCE_VENV") == "1"
+    forzar_venv = os.environ.get("CW_FORCE_VENV") == "1"          # solo para pruebas
     if not faltan and not forzar_venv:
         return
     if sys.version_info < (3, 8):
         sys.exit("Esta calculadora necesita Python 3.8 o más nuevo.")
+
     def salir(msg):
         print("\n" + msg)
         if sys.stdin and sys.stdin.isatty():
@@ -42,8 +41,9 @@ def _asegurar_librerias():
             except Exception:
                 pass
         sys.exit(1)
+
     try:
-        import tkinter
+        import tkinter  # noqa: F401  (tkinter no se instala con pip)
     except Exception:
         salir("Falta tkinter, la librería gráfica que trae Python. No se puede instalar con pip. Instalala así:\n"
               "  · Windows: reinstalá Python (python.org) tildando «tcl/tk and IDLE».\n"
@@ -53,20 +53,24 @@ def _asegurar_librerias():
               "Después volvé a ejecutar este archivo.")
     base = (os.environ.get("APPDATA") or os.path.expanduser("~")) if os.name == "nt" else (
         os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin" else (os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")))
-    venv = os.path.join(base, APP_NAME, "venv")
+    venv = os.path.join(base, "CalculadoraCW", "venv")
     vpy = os.path.join(venv, "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
+
     def reejecutar(py):
         env = dict(os.environ, CW_BOOT="1")
         env.pop("CW_FORCE_VENV", None)
         if os.name == "nt":
             sys.exit(subprocess.call([py, os.path.abspath(__file__)] + sys.argv[1:], env=env))
         os.execve(py, [py, os.path.abspath(__file__)] + sys.argv[1:], env)
+
+    # ¿ya hay un entorno propio con todo instalado de una vez anterior?
     if os.path.exists(vpy) and not os.environ.get("CW_BOOT"):
         try:
             if subprocess.call([vpy, "-c", "import sympy, numpy, matplotlib, PIL, tkinter"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
                 reejecutar(vpy)
         except Exception:
             pass
+
     class Splash:
         def __init__(self):
             self.ok = False
@@ -74,7 +78,7 @@ def _asegurar_librerias():
                 import tkinter as tk
                 from tkinter import ttk
                 self.root = tk.Tk()
-                self.root.title(f"{APP_NAME} — primera ejecución")
+                self.root.title("Calculadora CW — primera ejecución")
                 self.root.geometry("540x170")
                 self.root.resizable(False, False)
                 tk.Label(self.root, text="Preparando la calculadora", font=("Helvetica", 13, "bold")).pack(pady=(14, 2))
@@ -89,6 +93,7 @@ def _asegurar_librerias():
                 self.ok = True
             except Exception:
                 self.ok = False
+
         def say(self, a, b=""):
             print(a, b[:150])
             if self.ok:
@@ -98,18 +103,22 @@ def _asegurar_librerias():
                     self.root.update()
                 except Exception:
                     self.ok = False
+
         def close(self):
             if self.ok:
                 try:
                     self.root.destroy()
                 except Exception:
                     pass
+
     ui = Splash()
+
     def pip(py, paquetes, extra=()):
         cmd = [py, "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off"] + list(extra) + list(paquetes)
         kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **kw)
         q, out = queue.Queue(), []
+
         def lector():
             for line in p.stdout:
                 q.put(line)
@@ -128,8 +137,10 @@ def _asegurar_librerias():
                     except Exception:
                         ui.ok = False
         return p.returncode, "".join(out)
+
     def gestionado(txt):
         return "externally-managed" in txt.lower() or "externally managed" in txt.lower()
+
     paquetes = faltan or [pk for mod, pk in req]
     rc, out = (1, "externally-managed-environment (forzado)") if forzar_venv else pip(sys.executable, paquetes)
     if rc and "No module named pip" in out:
@@ -141,7 +152,7 @@ def _asegurar_librerias():
         ui.say("Reintentando en tu carpeta de usuario…")
         rc, out = pip(sys.executable, paquetes, ["--user"])
         usuario = not rc
-    if rc and gestionado(out):
+    if rc and gestionado(out):                                   # Linux con Python «gestionado por el sistema» (PEP 668)
         ui.say("Python del sistema protegido: creando un entorno propio de la calculadora…", venv)
         try:
             subprocess.check_call([sys.executable, "-m", "venv", "--system-site-packages", venv])
@@ -170,52 +181,60 @@ def _asegurar_librerias():
         salir("Se instaló, pero Python todavía no encuentra: " + ", ".join(quedan) + ". Cerrá y volvé a abrir este archivo.")
     ui.say("Listo. Abriendo la calculadora…")
     ui.close()
+
+
 _asegurar_librerias()
+
 import sympy as sp
 from sympy.parsing.sympy_parser import (parse_expr, standard_transformations,
                                         implicit_multiplication, convert_xor)
-# Tkinter es imprescindible para la interfaz: si falta, mostrar el error real.
 try:
     import tkinter as tk
     from tkinter import font as tkfont, ttk, messagebox, simpledialog, filedialog
-except ImportError as exc:
-    raise RuntimeError(
-        "No se pudo cargar Tkinter. El ejecutable debe incluir Tcl/Tk."
-    ) from exc
-
-# Dependencias del motor gráfico. No ocultar sus errores convirtiendo tk en None.
-import numpy as np
-import matplotlib
-matplotlib.use("TkAgg")
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-from matplotlib.mathtext import MathTextParser
+    import numpy as np
+    import matplotlib
+    matplotlib.use("TkAgg")
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+    from matplotlib.mathtext import MathTextParser
+except ImportError:          # permite probar el motor sin interfaz
+    tk = None
 try:
     from PIL import Image, ImageDraw
     HAVE_PIL = True
 except Exception:
     HAVE_PIL = False
+
 TRANS = standard_transformations + (implicit_multiplication, convert_xor)
 X = sp.Symbol("x")
 VARS = ["A", "B", "C", "D", "E", "F", "M"]
-#§ números gigantes
-LIMIT_BITS = 100_000
-BIG_DIGITS = 300
+
+# ------------------------------------------------ números gigantes ---
+LIMIT_BITS = 100_000     # potencias de hasta ~30000 cifras se calculan; más, quedan como expresión
+BIG_DIGITS = 300         # más de 300 cifras: notación científica
+
+
 def _guard_power(orig):
     def f(self, expt):
         try:
             if isinstance(expt, sp.Rational) and expt.q > 0:
                 bb = max(abs(int(self.p)).bit_length(), int(getattr(self, "q", 1)).bit_length())
                 if bb > 1 and abs(int(expt.p)) * bb // int(expt.q) > LIMIT_BITS:
-                    return None
+                    return None            # Pow queda sin evaluar: 10**(10**100)
         except Exception:
             pass
         return orig(self, expt)
     return f
+
+
 sp.Integer._eval_power = _guard_power(sp.Integer._eval_power)
 sp.Rational._eval_power = _guard_power(sp.Rational._eval_power)
+
 _MAGC = {}
+
+
 def mag10(r):
+    """log10|r| aproximado (puede ser inf). None si no se pudo estimar a tiempo."""
     L = math.log10(2)
     try:
         if isinstance(r, sp.Integer):
@@ -229,6 +248,7 @@ def mag10(r):
         return None
     if r in _MAGC:
         return _MAGC[r]
+
     def calc():
         v = sp.N(sp.log(sp.Abs(r), 10), 15)
         if not v.is_real:
@@ -242,7 +262,10 @@ def mag10(r):
         _MAGC.clear()
     _MAGC[r] = val
     return val
+
+
 def compact(s, latex=False):
+    """Acorta enteros larguísimos: 1000…0 → 10^100 ; 123456… → 1.23456…×10^n."""
     def f(m):
         t = m.group(0)
         n = len(t) - 1
@@ -250,8 +273,11 @@ def compact(s, latex=False):
             return f"10^{{{n}}}" if latex else f"(10^{n})"
         return f"{t[0]}.{t[1:6]}\\cdot 10^{{{n}}}" if latex else f"({t[0]}.{t[1:6]}…×10^{n})"
     return re.sub(r"\d{30,}", f, s)
+
+
 def run_limited(fn, secs=8.0):
     box = {}
+
     def w():
         try:
             box["v"] = fn()
@@ -265,18 +291,25 @@ def run_limited(fn, secs=8.0):
     if "e" in box:
         raise box["e"]
     return box["v"]
+
+
 def _sfact(n, *a):
     n = sp.sympify(n)
     if n.is_Integer and n > 20000:
         return sp.factorial(n, evaluate=False)
     return sp.factorial(n, *a)
+
+
 def fold(s):
+    """Minúsculas y sin tildes, conservando el largo (búsqueda sin distinguir acentos)."""
     out = []
     for c in s:
         b = unicodedata.normalize("NFD", c)[:1].lower()
         out.append(b if len(b) == 1 else (c.lower()[:1] or c))
     return "".join(out)
-#§ constantes
+
+# ------------------------------------------------------------- constantes ---
+# (clave, símbolo, subíndice, nombre, valor, unidad)
 CONSTS = [
  ("Matemáticas", [
   ("pi", "π", "", "Pi", "pi", ""), ("inf", "∞", "", "Infinito (también se escribe oo o inf)", "oo", ""), ("e", "e", "", "Número de Euler", "E", ""),
@@ -370,15 +403,22 @@ CONSTS = [
   ("r0", "r", "0", "Constante de radio nuclear r₀", "1.2e-15", "m")]),
 ]
 CINFO = {k[0]: k for _, lst in CONSTS for k in lst}
+
+
 def cval(v):
     if re.fullmatch(r"[-+]?\d[\d.]*([eE][-+]?\d+)?", v):
         return sp.Float(v, 20) if ("." in v or "e" in v.lower()) else sp.Integer(v)
     return sp.sympify(v)
+
+
 CONST_ENV = {"K_" + k: cval(v[4]) for k, v in CINFO.items()}
-#§ temas
+
+# ----------------------------------------------------------------- temas ---
 def T(bg, disp, fg, mute, num, fn, op, sp_, eq, kfg, opfg, shift, err, ear=None, **sug):
     return dict(bg=bg, disp=disp, fg=fg, mute=mute, num=num, fn=fn, op=op, sp=sp_, eq=eq, kfg=kfg, opfg=opfg,
                 shift=shift, err=err, ear=ear or op, **sug)
+
+
 THEMES = {
     "Oscuro": T("#1c1c1e", "#101012", "#f2f2f2", "#8e8e93", "#3a3a3c", "#2c2c2e", "#ff9f0a", "#48484a", "#30d158", "#ffffff", "#ffffff", "#ff9f0a", "#ff453a"),
     "Claro": T("#e5e5ea", "#ffffff", "#111111", "#6c6c70", "#ffffff", "#d1d1d6", "#ff9500", "#c7c7cc", "#34c759", "#111111", "#ffffff", "#d9480f", "#d70015"),
@@ -398,10 +438,13 @@ THEMES = {
     "Atardecer": T("#2d1b3d", "#1f1229", "#ffe8d6", "#b5838d", "#4a2c5e", "#3b2350", "#ff7b54", "#5a3a70", "#ffb26b", "#ffe8d6", "#2d1b3d", "#ffd56b", "#ff4d6d"),
     "Menta": T("#e0f5ef", "#f5fffc", "#0b3d33", "#5fa392", "#ffffff", "#c5ebe0", "#2bb59a", "#b3e0d3", "#1f9d84", "#0b3d33", "#ffffff", "#0f766e", "#d9480f"),
 }
+# tema secreto: se desbloquea con el código Konami (↑ ↑ ↓ ↓ ← → ← → B A)
 SECRET = {
     "CS 1.6": T("#4a5942", "#2e3829", "#ffb000", "#8a9a7e", "#5a6a50", "#53624a", "#7a8c6e", "#3e4a37", "#96a28d", "#d8dede", "#2e3829", "#ffb000", "#ff4000",
                 style="Biselado", deco="Ninguna", kfont="Sans", dfont="Sans"),
 }
+
+
 def shade(c, f):
     c = c.lstrip("#")
     r, g, b = [int(c[i:i + 2], 16) for i in (0, 2, 4)]
@@ -410,14 +453,20 @@ def shade(c, f):
     else:
         r, g, b = [int(min(255, v + (255 - v) * (f - 1))) for v in (r, g, b)]
     return f"#{r:02x}{g:02x}{b:02x}"
-#§ modelo del editor
+
+
+# ------------------------------------------------------- modelo del editor ---
 class Row:
     def __init__(self, parent=None):
         self.items, self.parent = [], parent
+
+
 class Node:
     def __init__(self, kind, nr=0, **d):
         self.kind, self.d, self.row = kind, d, None
         self.rows = [Row(self) for _ in range(nr)]
+
+
 NODEDEF = {"sqrt": ("sqrt", 1, {}), "abs": ("abs", 1, {}), "root": ("root", 2, {}), "cbrt": ("root", 2, {}),
            "int": ("int", 2, {}), "dint": ("int", 4, {}), "diff": ("diff", 2, {"n": 1}), "diff2": ("diff", 2, {"n": 2}),
            "sum": ("sum", 4, {"s": "Σ"}), "prod": ("sum", 4, {"s": "Π"}), "lim": ("lim", 3, {})}
@@ -426,11 +475,15 @@ nCr nPr fact gcd lcm mod floor ceil sign isprime factorint nextprime re im conj 
 mean median stdev variance expand factor simplify apart trigsimp solve nsolve taylor
 Matrix det inv transpose dot cross norm par db dbp undb e12 e24 bin hex oct bitand bitor bitxor shl shr
 rand randint pol rec deg rad rnd raices raicesn""".split())
-CUSTOM = {}
+CUSTOM = {}                 # funciones personalizadas: nombre -> (parámetros, expresión)
 NAMES = []
+
+
 def refresh_names():
     global NAMES
     NAMES = sorted(FUNCS | set(NODEDEF) | {"Abs"} | set(CUSTOM), key=len, reverse=True)
+
+
 refresh_names()
 GROUPS = {"paren", "func", "abs", "sqrt", "root", "int", "diff", "sum", "lim"}
 MULTI = {"int", "diff", "sum", "lim"}
@@ -438,26 +491,37 @@ VERT = {"frac": {(0, "d"): 1, (1, "u"): 0},
         "int": {(0, "u"): 3, (1, "u"): 3, (2, "u"): 0, (3, "d"): 0, (0, "d"): 2, (1, "d"): 2},
         "sum": {(0, "u"): 3, (1, "u"): 3, (2, "u"): 0, (3, "d"): 0, (0, "d"): 2, (1, "d"): 2},
         "lim": {(0, "d"): 1, (1, "u"): 0, (2, "u"): 0}}
+
+
 def adopt(items, row):
     for it in items:
         if isinstance(it, Node):
             it.row = row
+
+
 class Editor:
     auto_exit_pow = False
+
     def __init__(self):
         self.clear()
+
     def clear(self):
         self.root = Row()
         self.row, self.i = self.root, 0
+
+    # -- inserción básica
     def put(self, it):
         self.row.items.insert(self.i, it)
         if isinstance(it, Node):
             it.row = self.row
         self.i += 1
+
     def enter(self, nd, k=0):
         self.row, self.i = nd.rows[k], 0
+
     def atom(self, key):
         self.put(Node("atom", 0, key=key))
+
     def named(self, name):
         name = {"Abs": "abs"}.get(name, name)
         if name in NODEDEF:
@@ -472,6 +536,7 @@ class Editor:
             nd = Node("func", 1, name=name)
             self.put(nd)
             self.enter(nd)
+
     def pow_(self, content=None):
         nd = Node("pow", 1)
         if content:
@@ -479,6 +544,7 @@ class Editor:
         self.put(nd)
         if content is None:
             self.enter(nd)
+
     def frac(self):
         r, j = self.row, self.i
         while j > 0 and self.operand(r.items[j - 1]):
@@ -491,9 +557,12 @@ class Editor:
         adopt(num, nd.rows[0])
         self.put(nd)
         self.enter(nd, 1 if num else 0)
+
     @staticmethod
     def operand(it):
         return isinstance(it, Node) or it.isalnum() or it in ".!%"
+
+    # -- teclado
     def type(self, ch):
         n_ = self.row.parent
         if self.auto_exit_pow and ch in "+-*×÷" and n_ is not None and n_.kind == "pow" and self.row.items:
@@ -528,13 +597,14 @@ class Editor:
             else:
                 al = lambda x: isinstance(x, str) and x.isalpha()
                 if ch == "o" and self.i >= 2 and it[self.i - 2] == "o" and not (self.i >= 3 and al(it[self.i - 3])):
-                    del it[self.i - 2:self.i]
+                    del it[self.i - 2:self.i]                  # oo → ∞
                     self.i -= 2
                     self.atom("inf")
                 elif ch == "f" and self.i >= 3 and it[self.i - 3:self.i - 1] == ["i", "n"] and not (self.i >= 4 and al(it[self.i - 4])):
-                    del it[self.i - 3:self.i]
+                    del it[self.i - 3:self.i]                  # inf → ∞
                     self.i -= 3
                     self.atom("inf")
+
     def lparen(self):
         r, j = self.row, self.i
         while j > 0 and isinstance(r.items[j - 1], str) and r.items[j - 1].isalnum():
@@ -551,6 +621,7 @@ class Editor:
         nd = Node("paren", 1)
         self.put(nd)
         self.enter(nd)
+
     def rparen(self):
         r = self.row
         while r.parent is not None:
@@ -560,12 +631,15 @@ class Editor:
                 return True
             r = n.row
         return False
+
     def comma(self):
         n = self.row.parent
         if n is not None and n.kind in MULTI and self.row is not n.rows[-1]:
             self.leave(1)
         else:
             self.put(",")
+
+    # -- navegación
     def leave(self, d):
         r = self.row
         n = r.parent
@@ -583,6 +657,7 @@ class Editor:
                 self.i = len(self.row.items)
             else:
                 self.row, self.i = n.row, n.row.items.index(n)
+
     def right(self):
         r = self.row
         if self.i < len(r.items):
@@ -593,6 +668,7 @@ class Editor:
                 self.i += 1
         else:
             self.leave(1)
+
     def left(self):
         r = self.row
         if self.i > 0:
@@ -604,6 +680,7 @@ class Editor:
                 self.i -= 1
         else:
             self.leave(-1)
+
     def vert(self, d):
         r = self.row
         while r.parent is not None:
@@ -615,10 +692,13 @@ class Editor:
                 return True
             r = n.row
         return False
+
     def home(self):
         self.row, self.i = self.root, 0
+
     def end(self):
         self.row, self.i = self.root, len(self.root.items)
+
     def back(self):
         r, i = self.row, self.i
         if i > 0:
@@ -638,14 +718,21 @@ class Editor:
                 self.row, self.i = pr, j
             else:
                 self.leave(-1)
+
     def in_solve(self):
         n = self.row.parent
         return n is not None and n.kind == "func" and n.d.get("name") == "solve"
-#§ de modelo a expresión
+
+
+# ------------------------------------------------- de modelo a expresión ---
 RKM = {"p": Fraction(1, 10**12), "n": Fraction(1, 10**9), "u": Fraction(1, 10**6), "µ": Fraction(1, 10**6),
        "m": Fraction(1, 1000), "R": Fraction(1), "k": Fraction(1000), "M": Fraction(10**6),
        "G": Fraction(10**9), "T": Fraction(10**12)}
+
+
 _NOSUF = []
+
+
 def split_letters(run):
     out, i = [], 0
     while i < len(run):
@@ -658,6 +745,8 @@ def split_letters(run):
             out.append(run[i])
             i += 1
     return "*".join(out)
+
+
 def row_str(row):
     items, out, i = row.items, [], 0
     while i < len(items):
@@ -672,9 +761,9 @@ def row_str(row):
                 j += 1
             txt = "".join(items[i:j])
             m = re.match(r"(\d+)([pnuµmkMGTR])(\d+)(?![A-Za-z\d])", txt)
-            if m:
+            if m:                                   # código RKM: 4k23 -> 4230
                 v = Fraction(f"{m.group(1)}.{m.group(3)}") * RKM[m.group(2)]
-            else:
+            else:                                   # sufijo: 10k -> 10000 (no M: es la memoria M)
                 m = re.match(r"(\d+(?:\.\d+)?)([pnuµkGT])(?![A-Za-z\d(])", txt)
                 v = Fraction(m.group(1)) * RKM[m.group(2)] if m and m.group(2) not in _NOSUF else None
             if v is not None:
@@ -693,6 +782,8 @@ def row_str(row):
         out.append(it)
         i += 1
     return "".join(out)
+
+
 def node_str(n):
     k = n.kind
     if k in ("int", "diff", "sum", "lim"):
@@ -744,20 +835,28 @@ def node_str(n):
     if k == "lim":
         return f"limit({','.join(R)})"
     return ""
+
+
 def pre(s):
     for a, b in [("×", "*"), ("÷", "/"), ("−", "-"), ("π", "pi"), ("√", "sqrt"), ("Ans", "ANSV"),
                  ("→", "->"), ("%", "*(1/100)"), ("∞", "oo")]:
         s = s.replace(a, b)
     return s
-#§ motor
+
+
+# ---------------------------------------------------------------- motor ---
 E12 = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2, 10.0]
 E24 = [1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6,
        6.2, 6.8, 7.5, 8.2, 9.1, 10.0]
+
+
 def eseries(x, vals):
     x = abs(float(x))
     dec = 10 ** math.floor(math.log10(x))
     m = x / dec
     return sp.Float(min(list(vals) + [10.0], key=lambda v: abs(math.log(v / m))) * dec)
+
+
 def make_env(deg, mem, ans):
     conv = (lambda a: a * sp.pi / 180) if deg else (lambda a: a)
     inv = (lambda r: r * 180 / sp.pi) if deg else (lambda r: r)
@@ -805,6 +904,8 @@ def make_env(deg, mem, ans):
     for nm, (ps, tx) in CUSTOM.items():
         d[nm] = mkfun(ps, tx, d)
     return d
+
+
 def mkfun(params, text, env):
     def f(*args):
         loc = dict(env)
@@ -813,7 +914,10 @@ def mkfun(params, text, env):
         t += ")" * max(0, t.count("(") - t.count(")"))
         return parse_expr(t, local_dict=loc, transformations=TRANS)
     return f
+
+
 def poly_roots(a, numeric=False):
+    """Raíces de un polinomio de cualquier grado. raices(x^3-6x^2+11x-6) o raices(1,-6,11,-6)."""
     if len(a) == 1 and isinstance(a[0], sp.Basic) and a[0].free_symbols:
         e = sp.expand(a[0])
         v = X if X in e.free_symbols else sorted(e.free_symbols, key=str)[0]
@@ -830,8 +934,12 @@ def poly_roots(a, numeric=False):
         if len(ex) == n and all(sp.count_ops(r) <= 40 for r in ex):
             return sorted(ex, key=key)
     return sorted([sp.N(r, 15) for r in p.nroots(n=15, maxsteps=500)], key=key)
+
+
 def ser(row):
     return [it if isinstance(it, str) else {"k": it.kind, "d": it.d, "r": [ser(r) for r in it.rows]} for it in row.items]
+
+
 def deser(lst, parent=None):
     row = Row(parent)
     for it in lst:
@@ -843,7 +951,10 @@ def deser(lst, parent=None):
             nd.row = row
             row.items.append(nd)
     return row
+
+
 def evaluate(s, deg, mem, ans):
+    """s: cadena ya pasada por pre(). Devuelve (resultado, variable_guardada|None)."""
     var = None
     if "->" in s:
         s, var = s.rsplit("->", 1)
@@ -855,18 +966,27 @@ def evaluate(s, deg, mem, ans):
     if isinstance(res, sp.Basic) and res.free_symbols:
         res = sp.simplify(res)
     return res, var
+
+
 def ltx(e):
     return sp.latex(e, inv_trig_style="power").replace("\\limits", "")
+
+
 def valid_math(l):
     try:
         MathTextParser("path").parse(f"${l}$")
         return True
     except Exception:
         return False
-#§ calculadoras
+
+
+# ------------------------------------------------------------ calculadoras ---
 SI = [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p"), (1e-15, "f")]
 SI_IN = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+
+
 def eng(x, unit="", dig=4):
+    """Notación de ingeniería: 4700 -> '4.7 kΩ'."""
     if x is None:
         return "—"
     if isinstance(x, str):
@@ -880,17 +1000,29 @@ def eng(x, unit="", dig=4):
             f, p = ff, pp
             break
     return f"{x / f:.{dig}g} {p}{unit}".strip()
+
+
 class Plain(float):
-    pass
+    """Número que se muestra sin prefijo SI ni unidad (equivalencias de un conversor)."""
+
+
 OUT_FMTS = ["Auto", "Normal", "Científica", "Técnica", "Prefijo SI"]
 SI_PREF = {12: "T", 9: "G", 6: "M", 3: "k", 0: "", -3: "m", -6: "µ", -9: "n", -12: "p", -15: "f"}
+
+
 def _trim(s):
     return s.rstrip("0").rstrip(".") if "." in s else s
+
+
 def fmt_value(x, mode="Auto", d=10, unit="", dec_sep=".", thou=False):
+    """Formatea un número real. Devuelve (latex, texto).
+    Auto: lo que decida Python; Normal: decimal sin exponente; Científica: a·10^n con 1 ≤ |a| < 10;
+    Técnica (ingeniería): exponente múltiplo de 3; Prefijo SI: 4.7 k, 220 µ, ..."""
     if x is None or isinstance(x, bool) or not math.isfinite(x):
         s = str(x)
         return s, s
     x = float(x)
+
     def seps(s):
         if "." in s:
             ip, fp = s.split(".")
@@ -902,12 +1034,14 @@ def fmt_value(x, mode="Auto", d=10, unit="", dec_sep=".", thou=False):
         if thou and ip.isdigit() and len(ip) > 3:
             ip = f"{int(ip):,}".replace(",", " ")
         return sign + ip, fp
+
     def join(s, latex):
         ip, fp = seps(s)
         dot = ("{,}" if latex else ",") if dec_sep == "," else "."
         sp_ = "\\," if latex else ""
         ip = ip.replace(" ", sp_ if latex else " ")
         return ip + (dot + fp if fp else "")
+
     def result(m, e, si=False):
         mp, ml = join(m, False), join(m, True)
         if si and e in SI_PREF:
@@ -916,6 +1050,7 @@ def fmt_value(x, mode="Auto", d=10, unit="", dec_sep=".", thou=False):
         if e == 0:
             return ml, mp + (" " + unit if unit else "")
         return ml + f"\\cdot 10^{{{e}}}", mp + f"×10^{e}" + (" " + unit if unit else "")
+
     if x == 0:
         return result("0", 0)
     e10 = math.floor(math.log10(abs(x)))
@@ -933,20 +1068,26 @@ def fmt_value(x, mode="Auto", d=10, unit="", dec_sep=".", thou=False):
         e = e10 if step == 1 else 3 * (e10 // 3)
         nb = e10 - e + 1
         m = _trim(f"{x / 10 ** e:.{max(0, d - nb)}f}")
-        if abs(float(m)) >= 10 ** nb:
+        if abs(float(m)) >= 10 ** nb:           # 9.9999 → 10.000: pasar a la década siguiente
             e10 += 1
             continue
         break
     return result(m, e, si=(mode == "Prefijo SI"))
+
+
 def rkm_text(s):
+    """Convierte 4k7 -> 4700, 10k -> 10000, 2.2u -> 2.2e-6 en texto plano (campos de las calculadoras)."""
     def two(m):
         v = Fraction(f"{m.group(1)}.{m.group(3)}") * Fraction(SI_IN.get(m.group(2), 1) if m.group(2) != "R" else 1).limit_denominator(10**13)
         return f"({v.numerator}/{v.denominator})"
+
     def one(m):
         v = Fraction(m.group(1)) * Fraction(SI_IN[m.group(2)]).limit_denominator(10**13)
         return f"({v.numerator}/{v.denominator})"
     s = re.sub(r"(?<![\w.])(\d+)([pnuµmkMGTR])(\d+)(?![A-Za-z\d])", two, s)
     return re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)([pnuµmkMGT])(?![A-Za-z\d(])", one, s)
+
+
 def to_float(text, deg=True, mem=None, ans=0):
     t = text.strip().replace(",", ".") if re.fullmatch(r"[-+]?\d+,\d+", text.strip()) else text.strip()
     if not t:
@@ -955,24 +1096,42 @@ def to_float(text, deg=True, mem=None, ans=0):
     t = t + ")" * max(0, t.count("(") - t.count(")"))
     v = parse_expr(t, local_dict=make_env(deg, mem or {v: sp.Integer(0) for v in VARS}, sp.sympify(ans)), transformations=TRANS)
     return float(sp.N(v))
+
+
 CALCS = []
+
+
 def calc(cat, name, desc, fields):
     def deco(fn):
         CALCS.append(dict(cat=cat, name=name, desc=desc, fields=fields, fn=fn))
         return fn
     return deco
+
+
 def N_(k, l, d, u=""):
     return (k, l, d, u, "n")
+
+
 def O_(k, l, d="", u=""):
     return (k, l, d, u, "o")
+
+
 def C_(k, l, opts, d=None):
     return (k, l, d or opts[0], "", "c:" + "|".join(opts))
+
+
 def T_(k, l, d):
     return (k, l, d, "", "t")
+
+
 def row(label, val, unit=""):
     return (label, val, unit)
+
+
 def nums(text):
     return [to_float(p) for p in re.split(r"[;,\s]+", text.strip()) if p]
+
+
 E12 = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2]
 E24 = [1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1]
 E96 = [1.00, 1.02, 1.05, 1.07, 1.10, 1.13, 1.15, 1.18, 1.21, 1.24, 1.27, 1.30, 1.33, 1.37, 1.40, 1.43, 1.47, 1.50, 1.54, 1.58,
@@ -981,11 +1140,16 @@ E96 = [1.00, 1.02, 1.05, 1.07, 1.10, 1.13, 1.15, 1.18, 1.21, 1.24, 1.27, 1.30, 1
        4.22, 4.32, 4.42, 4.53, 4.64, 4.75, 4.87, 4.99, 5.11, 5.23, 5.36, 5.49, 5.62, 5.76, 5.90, 6.04, 6.19, 6.34, 6.49, 6.65,
        6.81, 6.98, 7.15, 7.32, 7.50, 7.68, 7.87, 8.06, 8.25, 8.45, 8.66, 8.87, 9.09, 9.31, 9.53, 9.76]
 SERIES = {"E12": E12, "E24": E24, "E96": E96}
+
+
 def nearest(x, ser="E24"):
     vals = SERIES[ser] + [10.0]
     dec = 10 ** math.floor(math.log10(abs(x)))
     m = x / dec
     return min(vals, key=lambda v: abs(math.log(v / m))) * dec
+
+
+# ---- Electrónica
 @calc("Electrónica", "Ley de Ohm y potencia", "Completá exactamente DOS de los cuatro valores; se calculan los otros dos.",
       [O_("V", "Tensión V", "12", "V"), O_("I", "Corriente I", "", "A"), O_("R", "Resistencia R", "1k", "Ω"), O_("P", "Potencia P", "", "W")])
 def _ohm(v):
@@ -1000,6 +1164,8 @@ def _ohm(v):
     elif g == {"I", "P"}: V, R = P / I, P / (I * I)
     else: V, I = math.sqrt(P * R), math.sqrt(P / R)
     return [row("Tensión", V, "V"), row("Corriente", I, "A"), row("Resistencia", R, "Ω"), row("Potencia", P, "W")]
+
+
 @calc("Electrónica", "Divisor resistivo", "Vout = Vin·R2/(R1+R2); con carga opcional en paralelo con R2.",
       [N_("vin", "Vin", "12", "V"), N_("r1", "R1", "10k", "Ω"), N_("r2", "R2", "4k7", "Ω"), O_("rl", "R carga (opcional)", "", "Ω")])
 def _div(v):
@@ -1009,11 +1175,15 @@ def _div(v):
     return [row("Vout", vo, "V"), row("Relación Vout/Vin", vo / v["vin"]), row("Corriente del divisor", i, "A"),
             row("Potencia en R1", i * i * v["r1"], "W"), row("Potencia en R2", vo * vo / v["r2"], "W"),
             row("Impedancia de salida", v["r1"] * r2 / (v["r1"] + r2), "Ω")]
+
+
 @calc("Electrónica", "Resistencias en serie y paralelo", "Lista de valores separados por coma o espacio (acepta 4k7, 10k, 2M2...).",
       [T_("vals", "Valores", "1k, 2k2, 4k7")])
 def _sp(v):
     r = nums(v["vals"])
     return [row("Serie", sum(r), "Ω"), row("Paralelo", 1 / sum(1 / x for x in r), "Ω"), row("Cantidad", float(len(r)))]
+
+
 @calc("Electrónica", "Resistor para LED", "R = (Vs − Vf)/If, con el valor normalizado más cercano.",
       [N_("vs", "Tensión de fuente", "5", "V"), N_("vf", "Vf del LED", "2", "V"), N_("i", "Corriente deseada", "20m", "A"),
        C_("ser", "Serie", ["E24", "E12", "E96"])])
@@ -1023,6 +1193,8 @@ def _led(v):
     i = (v["vs"] - v["vf"]) / rn
     return [row("R exacta", r, "Ω"), row(f"R normalizada {v['ser']}", rn, "Ω"), row("Corriente real", i, "A"),
             row("Potencia en R", i * i * rn, "W"), row("Potencia total", v["vs"] * i, "W")]
+
+
 @calc("Electrónica", "Valor normalizado más cercano (E12/E24/E96)", "Busca el valor de la serie más cercano y los vecinos.",
       [N_("x", "Valor", "4.8k"), C_("ser", "Serie", ["E24", "E12", "E6", "E3", "E96"])])
 def _ser(v):
@@ -1032,9 +1204,13 @@ def _ser(v):
     above = min([c for c in vals if c * dec >= x * 0.9999999] or [10.0]) * dec
     n = nearest(x, v["ser"])
     return [row("Más cercano", n), row("Error", (n - x) / x * 100, "%"), row("Inferior", below), row("Superior", above)]
+
+
 COL = ["Negro", "Marrón", "Rojo", "Naranja", "Amarillo", "Verde", "Azul", "Violeta", "Gris", "Blanco"]
 MULT = {**{c: 10.0 ** i for i, c in enumerate(COL)}, "Oro": 0.1, "Plata": 0.01}
 TOL = {"Marrón": 1, "Rojo": 2, "Verde": 0.5, "Azul": 0.25, "Violeta": 0.1, "Gris": 0.05, "Oro": 5, "Plata": 10, "Ninguno": 20}
+
+
 @calc("Electrónica", "Código de colores → valor", "Decodifica resistencias de 4 o 5 bandas.",
       [C_("n", "Bandas", ["4", "5"]), C_("b1", "Banda 1", COL, "Marrón"), C_("b2", "Banda 2", COL, "Negro"),
        C_("b3", "Banda 3 (solo 5 bandas)", COL, "Negro"), C_("m", "Multiplicador", COL + ["Oro", "Plata"], "Rojo"),
@@ -1044,6 +1220,8 @@ def _col(v):
     val = int("".join(map(str, d))) * MULT[v["m"]]
     t = TOL[v["t"]]
     return [row("Valor", val, "Ω"), row("Tolerancia", float(t), "%"), row("Rango", f"{eng(val * (1 - t / 100), 'Ω')} … {eng(val * (1 + t / 100), 'Ω')}")]
+
+
 @calc("Electrónica", "Valor → código de colores", "Resistencia de 4 bandas (2 dígitos significativos).",
       [N_("x", "Valor", "4k7", "Ω"), C_("t", "Tolerancia", list(TOL), "Oro")])
 def _col2(v):
@@ -1057,6 +1235,8 @@ def _col2(v):
     if m is None:
         raise ValueError("Valor fuera de rango para 4 bandas.")
     return [row("Bandas", f"{COL[dig // 10]} - {COL[dig % 10]} - {m} - {v['t']}")]
+
+
 @calc("Electrónica", "555 astable", "Oscilador libre: f = 1.44 / ((R1 + 2·R2)·C).",
       [N_("r1", "R1", "1k", "Ω"), N_("r2", "R2", "10k", "Ω"), N_("c", "C", "100n", "F")])
 def _555a(v):
@@ -1064,9 +1244,13 @@ def _555a(v):
     th, tl = 0.693 * (r1 + r2) * c, 0.693 * r2 * c
     return [row("Frecuencia", 1.44 / ((r1 + 2 * r2) * c), "Hz"), row("Período", th + tl, "s"), row("Tiempo en alto", th, "s"),
             row("Tiempo en bajo", tl, "s"), row("Ciclo de trabajo", (r1 + r2) / (r1 + 2 * r2) * 100, "%")]
+
+
 @calc("Electrónica", "555 monoestable", "Pulso de salida: T = 1.1·R·C.", [N_("r", "R", "100k", "Ω"), N_("c", "C", "10u", "F")])
 def _555m(v):
     return [row("Duración del pulso", 1.1 * v["r"] * v["c"], "s")]
+
+
 @calc("Electrónica", "555 astable — diseño", "Dada f, ciclo de trabajo y C, calcula R1 y R2.",
       [N_("f", "Frecuencia", "1k", "Hz"), N_("d", "Ciclo de trabajo", "60", "%"), N_("c", "C", "100n", "F"),
        C_("t", "Topología", ["Estándar (D > 50%)", "Con diodo (cualquier D)"])])
@@ -1080,6 +1264,8 @@ def _555d(v):
     else:
         r1, r2 = d * T / (0.693 * v["c"]), (1 - d) * T / (0.693 * v["c"])
     return [row("R1", r1, "Ω"), row("R2", r2, "Ω"), row(f"R1 (E24)", nearest(r1), "Ω"), row("R2 (E24)", nearest(r2), "Ω")]
+
+
 @calc("Electrónica", "Filtro RC (frecuencia de corte)", "fc = 1/(2πRC). Opcional: respuesta a una frecuencia dada.",
       [N_("r", "R", "10k", "Ω"), N_("c", "C", "10n", "F"), O_("f", "Frecuencia de prueba (opcional)", "", "Hz")])
 def _rc(v):
@@ -1090,6 +1276,8 @@ def _rc(v):
         out += [row("Pasa-bajos |H|", h), row("Pasa-bajos", 20 * math.log10(h), "dB"), row("Pasa-bajos fase", -math.degrees(math.atan(v["f"] / fc)), "°"),
                 row("Pasa-altos |H|", math.sqrt(1 - h * h)), row("Pasa-altos", 20 * math.log10(math.sqrt(1 - h * h)), "dB")]
     return out
+
+
 @calc("Electrónica", "Filtro RC — diseño", "Dada fc y C calcula R (o al revés dejando uno en blanco).",
       [N_("fc", "fc", "1k", "Hz"), O_("c", "C", "100n", "F"), O_("r", "R", "", "Ω")])
 def _rcd(v):
@@ -1100,9 +1288,13 @@ def _rcd(v):
         return [row("R", r, "Ω"), row("R (E24)", nearest(r), "Ω"), row("fc real con E24", 1 / (2 * math.pi * nearest(r) * v["c"]), "Hz")]
     c = 1 / (2 * math.pi * v["fc"] * v["r"])
     return [row("C", c, "F"), row("C (E12)", nearest(c, "E12"), "F"), row("fc real con E12", 1 / (2 * math.pi * v["r"] * nearest(c, "E12")), "Hz")]
+
+
 @calc("Electrónica", "Filtro RL", "fc = R/(2πL), τ = L/R.", [N_("r", "R", "100", "Ω"), N_("l", "L", "10m", "H")])
 def _rl(v):
     return [row("Frecuencia de corte", v["r"] / (2 * math.pi * v["l"]), "Hz"), row("Constante de tiempo τ", v["l"] / v["r"], "s")]
+
+
 @calc("Electrónica", "Resonancia LC / RLC serie", "f0 = 1/(2π√LC), impedancia característica, Q y ancho de banda.",
       [N_("l", "L", "10m", "H"), N_("c", "C", "100n", "F"), O_("r", "R serie (opcional)", "10", "Ω")])
 def _lc(v):
@@ -1113,6 +1305,8 @@ def _lc(v):
         q = z0 / v["r"]
         out += [row("Q (serie)", q), row("Ancho de banda", f0 / q, "Hz")]
     return out
+
+
 @calc("Electrónica", "Filtro Sallen-Key 2º orden (pasa-bajos)", "Butterworth: diseño con ganancia unitaria o con componentes iguales.",
       [N_("fc", "fc", "1k", "Hz"), N_("c", "C base", "10n", "F")])
 def _sk(v):
@@ -1120,6 +1314,8 @@ def _sk(v):
     return [row("R1 = R2", r, "Ω"), row("C1 (realimentación) = √2·C", math.sqrt(2) * v["c"], "F"), row("C2 (a masa) = C/√2", v["c"] / math.sqrt(2), "F"),
             row("— Variante con C1=C2=C —", ""), row("R1 = R2", r, "Ω"), row("Ganancia necesaria K", 1.586), row("Rf/Rg = K−1", 0.586),
             row("R (E24)", nearest(r), "Ω")]
+
+
 @calc("Electrónica", "Reactancia e impedancia", "Xc = 1/(2πfC), Xl = 2πfL.",
       [N_("f", "Frecuencia", "1k", "Hz"), O_("c", "C", "100n", "F"), O_("l", "L", "10m", "H"), O_("r", "R", "100", "Ω")])
 def _x(v):
@@ -1133,6 +1329,8 @@ def _x(v):
     r = v["r"] or 0
     z = complex(r, xl - xc)
     return out + [row("|Z| serie (R + jXl − jXc)", abs(z), "Ω"), row("Fase", math.degrees(math.atan2(z.imag, z.real)), "°")]
+
+
 @calc("Electrónica", "Amplificador operacional", "Ganancias inversor / no inversor y ancho de banda.",
       [N_("rin", "Rin (o Rg)", "10k", "Ω"), N_("rf", "Rf", "100k", "Ω"), O_("vin", "Vin", "0.1", "V"), O_("gbw", "GBW del op-amp", "1M", "Hz")])
 def _op(v):
@@ -1144,6 +1342,8 @@ def _op(v):
     if v["gbw"]:
         out += [row("BW inversor", v["gbw"] / abs(gi), "Hz"), row("BW no inversor", v["gbw"] / gn, "Hz")]
     return out
+
+
 @calc("Electrónica", "Regulador LM317", "Vout = 1.25·(1 + R2/R1) + Iadj·R2.  Con Vout deseada en blanco R2.",
       [N_("r1", "R1", "240", "Ω"), O_("r2", "R2", "720", "Ω"), O_("vo", "Vout deseada", "", "V")])
 def _317(v):
@@ -1153,6 +1353,8 @@ def _317(v):
         return [row("Vout", 1.25 * (1 + v["r2"] / v["r1"]) + 50e-6 * v["r2"], "V")]
     r2 = (v["vo"] - 1.25) / (1.25 / v["r1"] + 50e-6)
     return [row("R2 necesaria", r2, "Ω"), row("R2 (E24)", nearest(r2), "Ω"), row("Vout con E24", 1.25 * (1 + nearest(r2) / v["r1"]) + 50e-6 * nearest(r2), "V")]
+
+
 @calc("Electrónica", "Regulador lineal: disipación", "Potencia perdida y rendimiento.",
       [N_("vin", "Vin", "12", "V"), N_("vo", "Vout", "5", "V"), N_("i", "Corriente", "0.5", "A"), O_("th", "θ disipador+caja (°C/W)", "20"), O_("ta", "T ambiente (°C)", "25")])
 def _lin(v):
@@ -1161,6 +1363,8 @@ def _lin(v):
     if v["th"] is not None and v["ta"] is not None:
         out.append(row("Temperatura de juntura aprox.", v["ta"] + p * v["th"], "°C"))
     return out
+
+
 @calc("Electrónica", "Fuente reductora (Buck)", "Ciclo de trabajo, inductor y capacitor para conducción continua.",
       [N_("vin", "Vin", "12", "V"), N_("vo", "Vout", "5", "V"), N_("io", "Iout", "1", "A"), N_("f", "f de conmutación", "100k", "Hz"),
        N_("ri", "Rizado de corriente (% de Iout)", "30"), N_("rv", "Rizado de tensión", "50m", "V")])
@@ -1170,6 +1374,8 @@ def _buck(v):
     L = v["vo"] * (1 - d) / (v["f"] * di)
     return [row("Ciclo de trabajo D", d * 100, "%"), row("L mínima", L, "H"), row("L (E12)", nearest(L, "E12"), "H"),
             row("Cout mínimo", di / (8 * v["f"] * v["rv"]), "F"), row("Corriente pico en L", v["io"] + di / 2, "A")]
+
+
 @calc("Electrónica", "Fuente elevadora (Boost)", "D, inductor y capacitor para conducción continua.",
       [N_("vin", "Vin", "5", "V"), N_("vo", "Vout", "12", "V"), N_("io", "Iout", "0.5", "A"), N_("f", "f de conmutación", "100k", "Hz"),
        N_("ri", "Rizado de corriente (% de Iin)", "30"), N_("rv", "Rizado de tensión", "100m", "V")])
@@ -1179,11 +1385,17 @@ def _boost(v):
     di = v["ri"] / 100 * iin
     return [row("Ciclo de trabajo D", d * 100, "%"), row("Corriente de entrada", iin, "A"), row("L mínima", v["vin"] * d / (v["f"] * di), "H"),
             row("Cout mínimo", v["io"] * d / (v["f"] * v["rv"]), "F"), row("Corriente pico en L", iin + di / 2, "A")]
+
+
 AWG_I = {0: 245, 2: 190, 4: 135, 6: 101, 8: 73, 10: 55, 12: 41, 14: 32, 16: 22, 18: 16, 20: 11, 22: 7, 24: 3.5, 26: 2.2}
 IEC = [0.5, 0.75, 1, 1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120, 150, 185, 240, 300]
+
+
 def awg_area(n):
     d = 0.127 * 92 ** ((36 - n) / 39)
     return math.pi * d * d / 4, d
+
+
 @calc("Electrónica", "Conductor: sección y caída de tensión", "Sección por caída de tensión y por densidad de corriente; sugiere AWG y sección comercial.",
       [N_("i", "Corriente", "10", "A"), N_("l", "Longitud (un sentido)", "20", "m"), N_("v", "Tensión del sistema", "12", "V"),
        N_("dv", "Caída máxima", "3", "%"), C_("mat", "Material", ["Cobre", "Aluminio"]), C_("loop", "Ida y vuelta", ["Sí", "No"]),
@@ -1201,6 +1413,8 @@ def _cond(v):
             row("Sección comercial (IEC)", float(com), "mm²"), row("AWG sugerido", f"{awg}  ({awg_area(awg)[0]:.3g} mm²)"),
             row("Resistencia del tramo", r, "Ω"), row("Caída real", r * v["i"], "V"), row("Caída real", r * v["i"] / v["v"] * 100, "%"),
             row("Pérdida en el cable", r * v["i"] ** 2, "W")]
+
+
 @calc("Electrónica", "Tabla AWG", "Diámetro, sección, resistencia y corriente típica de un calibre AWG.", [N_("n", "AWG", "22")])
 def _awg(v):
     n = int(v["n"])
@@ -1208,14 +1422,20 @@ def _awg(v):
     near = min(AWG_I, key=lambda k: abs(k - n))
     return [row("Diámetro", d, "mm"), row("Sección", a, "mm²"), row("Resistencia a 20 °C (cobre)", 0.01724 * 1000 / a, "Ω/km"),
             row("Corriente típica (cableado de chasis)", f"~{AWG_I[near]} A (AWG {near}, orientativo)")]
+
+
 DIEL = {"Aire (seco)": 3, "PVC": 20, "Polietileno": 40, "PTFE (teflón)": 60, "Silicona": 20, "Mica": 100, "Vidrio": 14, "Kapton": 118,
         "Epoxi": 20, "Papel aislante": 16, "Porcelana": 12, "Aceite mineral": 12, "FR-4": 20}
+
+
 @calc("Electrónica", "Aislante: espesor según tensión", "Espesor mínimo = V·FS / rigidez dieléctrica (valores típicos orientativos).",
       [N_("v", "Tensión (pico)", "1k", "V"), C_("m", "Material", list(DIEL)), N_("fs", "Factor de seguridad", "5")])
 def _ais(v):
     e = DIEL[v["m"]]
     return [row("Rigidez dieléctrica típica", e * 1e3, "V/mm"), row("Espesor mínimo", v["v"] * v["fs"] / (e * 1e3), "mm"),
             row("Tensión de ruptura con 1 mm", e * 1e3, "V"), row("Aviso", "Orientativo: la norma (distancias de fuga y aire) y la hoja de datos mandan.")]
+
+
 @calc("Electrónica", "Capacitor: carga, energía y descarga RC", "Q = CV, E = ½CV², v(t) en carga y descarga.",
       [N_("c", "C", "100u", "F"), N_("v", "Tensión", "12", "V"), O_("r", "R (para RC)", "10k", "Ω"), O_("t", "Tiempo t", "1", "s")])
 def _cap(v):
@@ -1226,12 +1446,16 @@ def _cap(v):
         if v["t"] is not None:
             out += [row("v(t) en carga", v["v"] * (1 - math.exp(-v["t"] / tau)), "V"), row("v(t) en descarga", v["v"] * math.exp(-v["t"] / tau), "V")]
     return out
+
+
 @calc("Electrónica", "Decibeles", "Conversión entre relación, dB, dBm y dBV.", [N_("x", "Relación", "100"), C_("k", "Tipo", ["Potencia", "Tensión/corriente"])])
 def _db(v):
     k = 10 if v["k"] == "Potencia" else 20
     d = k * math.log10(v["x"])
     return [row("Relación en dB", d, "dB"), row("dB → relación (inversa)", 10 ** (v["x"] / k)), row("dBm → mW (x como dBm)", 10 ** (v["x"] / 10), "mW"),
             row("dBV → V (x como dBV)", 10 ** (v["x"] / 20), "V")]
+
+
 @calc("Electrónica", "Batería: autonomía", "Horas de uso con una eficiencia dada.",
       [N_("ah", "Capacidad", "2.5", "Ah"), N_("i", "Consumo", "150m", "A"), N_("e", "Eficiencia utilizable", "80", "%"), O_("v", "Tensión nominal", "3.7", "V")])
 def _bat(v):
@@ -1240,22 +1464,30 @@ def _bat(v):
     if v["v"]:
         out.append(row("Energía útil", v["ah"] * v["v"] * v["e"] / 100, "Wh"))
     return out
+
+
 @calc("Electrónica", "Onda: longitud y antena", "λ = c/f; cuarto y medio de onda con factor de velocidad.",
       [N_("f", "Frecuencia", "145M", "Hz"), N_("k", "Factor de velocidad", "0.95")])
 def _ant(v):
     lam = 299792458 / v["f"]
     return [row("Longitud de onda", lam, "m"), row("λ/4", lam / 4 * v["k"], "m"), row("λ/2 (dipolo)", lam / 2 * v["k"], "m"), row("λ/4 en el vacío", lam / 4, "m")]
+
+
 @calc("Electrónica", "Senoidal: RMS, pico y promedio", "Conversión entre valores de una onda senoidal.",
       [N_("x", "Valor", "230", "V"), C_("t", "Es", ["RMS", "Pico", "Pico a pico"])])
 def _rms(v):
     pk = v["x"] * (math.sqrt(2) if v["t"] == "RMS" else 1 if v["t"] == "Pico" else 0.5)
     return [row("RMS", pk / math.sqrt(2), "V"), row("Pico", pk, "V"), row("Pico a pico", 2 * pk, "V"), row("Promedio (rectificada)", 2 * pk / math.pi, "V")]
+
+
 @calc("Electrónica", "Diodo zener: resistor serie", "Rs = (Vin − Vz)/(Iz + Icarga).",
       [N_("vin", "Vin", "12", "V"), N_("vz", "Vz", "5.1", "V"), N_("iz", "Iz mínima", "5m", "A"), N_("il", "Icarga", "20m", "A")])
 def _zen(v):
     rs = (v["vin"] - v["vz"]) / (v["iz"] + v["il"])
     return [row("Rs", rs, "Ω"), row("Rs (E24)", nearest(rs), "Ω"), row("Potencia en Rs", (v["vin"] - v["vz"]) ** 2 / rs, "W"),
             row("Potencia zener sin carga", v["vz"] * (v["vin"] - v["vz"]) / rs, "W")]
+
+
 @calc("Electrónica", "Transformador ideal", "Relación de vueltas, tensiones y corrientes.",
       [N_("vp", "Vp", "220", "V"), N_("vs", "Vs", "12", "V"), O_("is", "Is (secundario)", "2", "A")])
 def _tr(v):
@@ -1264,12 +1496,18 @@ def _tr(v):
     if v["is"] is not None:
         out += [row("Ip", v["is"] / a, "A"), row("Potencia", v["vs"] * v["is"], "VA")]
     return out
+
+
 @calc("Electrónica", "Disipador: temperatura de juntura", "Tj = Ta + P·(θjc + θcs + θsa).",
       [N_("p", "Potencia", "5", "W"), N_("jc", "θjc", "1.5", "°C/W"), N_("cs", "θcs", "0.5", "°C/W"), N_("sa", "θsa", "8", "°C/W"), N_("ta", "T ambiente", "25", "°C")])
 def _dis(v):
     return [row("Tj", v["ta"] + v["p"] * (v["jc"] + v["cs"] + v["sa"]), "°C"), row("Tcaja", v["ta"] + v["p"] * (v["cs"] + v["sa"]), "°C"),
             row("θsa máximo para Tj = 125 °C", (125 - v["ta"]) / v["p"] - v["jc"] - v["cs"], "°C/W")]
+
+
+# ---- Normas y conversiones
 SERIES.update({"E3": [1.0, 2.2, 4.7], "E6": [1.0, 1.5, 2.2, 3.3, 4.7, 6.8]})
+
 CAP_TOL = {"B": "±0,1 pF", "C": "±0,25 pF", "D": "±0,5 pF", "F": "±1 %", "G": "±2 %", "H": "±3 %", "J": "±5 %", "K": "±10 %",
            "M": "±20 %", "P": "+100 / −0 %", "S": "+50 / −20 %", "Z": "+80 / −20 %"}
 CAP_VOLT = {"0G": 4, "0J": 6.3, "1A": 10, "1C": 16, "1D": 20, "1E": 25, "1V": 35, "1H": 50, "1J": 63, "2A": 100, "2D": 200, "2E": 250,
@@ -1278,32 +1516,40 @@ TANT_V = {"e": 2.5, "G": 4, "J": 6.3, "A": 10, "C": 16, "D": 20, "E": 25, "V": 3
 EIA198 = dict(zip("ABCDEFGHJKLMNPQRSTUVWXYZ", [1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1]))
 EIA198.update({"a": 2.5, "b": 3.5, "d": 4.0, "e": 4.5, "f": 5.0, "t": 8.0, "y": 9.0})
 RKM_MULT = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3}
+
+
 def cap_decode(code):
+    """Código de capacitor → (valor en F, estilo, letra de tolerancia)."""
     s = code.strip().replace(" ", "").replace("µ", "u")
     m = re.fullmatch(r"(\d*)([pnum])(\d*)([A-Z]?)", s)
-    if m and (m.group(1) or m.group(3)):
+    if m and (m.group(1) or m.group(3)):                                   # 4n7, 100n, u47, 2u2, p47
         v = float(f"{m.group(1) or 0}.{m.group(3) or 0}") * RKM_MULT[m.group(2)]
         return v, "RKM (la letra hace de coma decimal y de prefijo)", m.group(4)
-    m = re.fullmatch(r"(\d{2,3})(\d)([A-Z]?)", s)
+    m = re.fullmatch(r"(\d{2,3})(\d)([A-Z]?)", s)                           # 104, 472, 1042
     if m:
         mult = {8: 0.01, 9: 0.1}.get(int(m.group(2)), 10 ** int(m.group(2)))
         return int(m.group(1)) * mult * 1e-12, "EIA de 3/4 dígitos (cifras × multiplicador, en pF)", m.group(3)
-    m = re.fullmatch(r"(\d{1,2})([A-Z]?)", s)
+    m = re.fullmatch(r"(\d{1,2})([A-Z]?)", s)                               # 47 → 47 pF
     if m:
         return int(m.group(1)) * 1e-12, "valor directo en pF", m.group(2)
-    m = re.fullmatch(r"(\d*\.\d+)([A-Z]?)", s)
+    m = re.fullmatch(r"(\d*\.\d+)([A-Z]?)", s)                              # 0.1 → 0.1 µF
     if m:
         return float(m.group(1)) * 1e-6, "decimal sin unidad (se interpreta como µF)", m.group(2)
-    m = re.fullmatch(r"([A-Za-z])(\d)", s)
+    m = re.fullmatch(r"([A-Za-z])(\d)", s)                                   # EIA-198 SMD: A3, S2
     if m and m.group(1) in EIA198:
         return EIA198[m.group(1)] * 10 ** int(m.group(2)) * 1e-12, "EIA-198 SMD (letra = mantisa, dígito = potencia de 10, en pF)", ""
     raise ValueError("Formato no reconocido. Probá 104, 104K, 4n7, 100n, u47, 47, 0.1 o A3.")
+
+
 def rkm_code(x):
+    """4.7e-9 → '4n7' · 100e-9 → '100n'."""
     for e, p in ((-12, "p"), (-9, "n"), (-6, "u"), (-3, "m")):
         if 1 <= x / 10.0 ** e < 1000:
             m = _trim(f"{x / 10.0 ** e:.3g}")
             return m.replace(".", p) if "." in m else m + p
     return f"{x:.3g}F"
+
+
 def eia_code(pf):
     if pf < 10:
         return f"{round(pf * 10):02d}9" if pf >= 1 else None
@@ -1312,6 +1558,8 @@ def eia_code(pf):
     if mant >= 100:
         mant, mult = mant // 10, mult + 1
     return f"{mant:02d}{mult}" if mult <= 7 else None
+
+
 @calc("Normas y conversiones", "Capacitor: código → valor", "Acepta 104, 104K, 472J, 4n7, 100n, u47, 2u2, 47, 0.1 y EIA-198 SMD (A3, S2…). Detecta el estilo solo.",
       [T_("code", "Código marcado", "104K")])
 def _capd(v):
@@ -1320,6 +1568,8 @@ def _capd(v):
     return [row("Valor", val, "F"), row("En pF", Plain(val * 1e12)), row("En nF", Plain(val * 1e9)), row("En µF", Plain(val * 1e6)),
             row("Estilo detectado", style), row("Tolerancia", CAP_TOL.get(tol, "no indicada") + (f"  (letra {tol})" if tol else "")),
             row("Valor E12 más cercano", near, "F"), row("¿Es un valor de la serie E12?", "sí" if abs(near - val) / val < 0.01 else "no (puede ser E24 o especial)")]
+
+
 @calc("Normas y conversiones", "Capacitor: valor → códigos", "Escribe el valor en los códigos usados en capacitores: EIA de 3 dígitos, RKM y con letra de tolerancia.",
       [N_("c", "Valor", "100n", "F"), C_("tol", "Tolerancia", ["J  ±5 %", "K  ±10 %", "M  ±20 %", "F  ±1 %", "G  ±2 %", "Z  +80/−20 %", "D  ±0,5 pF", "C  ±0,25 pF", "B  ±0,1 pF"])])
 def _capc(v):
@@ -1332,6 +1582,8 @@ def _capc(v):
         out.append(row("Código EIA", "fuera de rango (usá RKM)"))
     out += [row("Serie E6 más cercana", nearest(x, "E6"), "F"), row("Serie E12 más cercana", nearest(x, "E12"), "F"), row("Serie E24 más cercana", nearest(x, "E24"), "F")]
     return out
+
+
 @calc("Normas y conversiones", "Capacitor: tensión y tolerancia (códigos)", "Código de tensión EIA (1H = 50 V), letra de tolerancia y letra de tantalio.",
       [T_("vc", "Código de tensión EIA", "1H"), T_("tc", "Letra de tolerancia", "K"), T_("tl", "Letra de tensión (tantalio)", "A"), O_("vv", "Tensión de trabajo (opcional)", "", "V")])
 def _capv(v):
@@ -1345,6 +1597,8 @@ def _capv(v):
             out += [row("Capacitor de tensión mínima (código EIA)", f"{ok[0][1]} ({ok[0][0]:g} V)"), row("Con 20 % de margen", next((f"{c} ({val:g} V)" for val, c in ok if val >= v["vv"] * 1.2), "sin código")) ]
     out.append(row("Todos los códigos", "  ".join(f"{c}={val:g}V" for c, val in CAP_VOLT.items())))
     return out
+
+
 EIA_CLASS2 = {"Z": 10, "Y": -30, "X": -55}
 EIA_MAX = {"2": 45, "4": 65, "5": 85, "6": 105, "7": 125, "8": 150, "9": 200}
 EIA_TOL = {"A": "±1,0 %", "B": "±1,5 %", "C": "±2,2 %", "D": "±3,3 %", "E": "±4,7 %", "F": "±7,5 %", "P": "±10 %", "R": "±15 %", "S": "±22 %", "T": "+22 / −33 %", "U": "+22 / −56 %", "V": "+22 / −82 %"}
@@ -1353,6 +1607,8 @@ DIEL_NOTES = {"X7R": "estable y común: desacople, filtros; pierde ~50–60 % de
               "Y5V": "muy inestable con temperatura y tensión: solo para desacople no crítico",
               "Z5U": "inestable; desacople general de bajo costo", "X7S": "similar a X7R con ±22 %", "X6S": "hasta 105 °C, ±22 %",
               "X8R": "hasta 150 °C (automotor)", "C0G": "clase 1: ultraestable, sin envejecimiento: filtros, osciladores, temporización", "NP0": "igual que C0G"}
+
+
 @calc("Normas y conversiones", "Capacitor: dieléctrico / coeficiente de temperatura (EIA)", "Decodifica X7R, X5R, Y5V, Z5U, C0G/NP0 y otros códigos de 3 caracteres.",
       [T_("c", "Código", "X7R")])
 def _capt(v):
@@ -1368,7 +1624,11 @@ def _capt(v):
     if c in DIEL_NOTES:
         out.append(row("Uso típico", DIEL_NOTES[c]))
     return out
+
+
 RES96_MULT = {"Z": 0.001, "Y": 0.01, "R": 0.01, "X": 0.1, "S": 0.1, "A": 1, "B": 10, "H": 10, "C": 100, "D": 1e3, "E": 1e4, "F": 1e5}
+
+
 @calc("Normas y conversiones", "Resistor SMD: código ↔ valor (3/4 dígitos y EIA-96)", "Decodifica 472, 1002, 4R7, 01C (EIA-96)… o, si completás el valor, genera los códigos.",
       [T_("code", "Código marcado", "01C"), O_("val", "…o valor a codificar", "", "Ω")])
 def _res(v):
@@ -1402,9 +1662,13 @@ def _res(v):
         val = int(s[:-1]) * 10 ** int(s[-1])
         return [row("Valor", float(val), "Ω"), row("Estilo", f"{len(s)} dígitos (cifras × 10^último dígito)"), row("Tolerancia típica", "5 % (3 dígitos) · 1 % (4 dígitos)")]
     return [row("Valor", to_float(s), "Ω"), row("Estilo", "RKM / valor directo")]
+
+
 SMD = {"01005": ("0402", 0.4, 0.2, "1/32 W"), "0201": ("0603", 0.6, 0.3, "1/20 W"), "0402": ("1005", 1.0, 0.5, "1/16 W"), "0603": ("1608", 1.6, 0.8, "1/10 W"),
        "0805": ("2012", 2.0, 1.25, "1/8 W"), "1206": ("3216", 3.2, 1.6, "1/4 W"), "1210": ("3225", 3.2, 2.5, "1/2 W"), "1812": ("4532", 4.5, 3.2, "1 W"),
        "2010": ("5025", 5.0, 2.5, "3/4 W"), "2512": ("6332", 6.3, 3.2, "1 W")}
+
+
 @calc("Normas y conversiones", "Encapsulados SMD: imperial ↔ métrico", "Código imperial (0805) o métrico (2012), medidas y potencia típica de resistores.",
       [C_("p", "Encapsulado (código imperial)", list(SMD), "0805"), T_("m", "…o código métrico", "")])
 def _smd(v):
@@ -1416,9 +1680,13 @@ def _smd(v):
     met, l, w, p = SMD[key]
     return [row("Imperial", key), row("Métrico", met), row("Largo × ancho", f"{l} × {w} mm  ({l / 0.0254:.0f} × {w / 0.0254:.0f} mils)"),
             row("Potencia típica (resistor)", p)]
+
+
 SWG = {6: 4.877, 7: 4.470, 8: 4.064, 9: 3.658, 10: 3.251, 11: 2.946, 12: 2.642, 13: 2.337, 14: 2.032, 15: 1.829, 16: 1.626, 17: 1.422, 18: 1.219, 19: 1.016,
        20: 0.914, 21: 0.813, 22: 0.711, 23: 0.610, 24: 0.559, 25: 0.508, 26: 0.457, 27: 0.417, 28: 0.376, 29: 0.345, 30: 0.315, 31: 0.295, 32: 0.274, 33: 0.254,
        34: 0.234, 35: 0.213, 36: 0.193, 37: 0.173, 38: 0.152, 39: 0.132, 40: 0.122}
+
+
 @calc("Normas y conversiones", "Calibres de cable: AWG ↔ SWG ↔ mm ↔ mm²", "Completá UNO: AWG, SWG, diámetro o sección.",
       [O_("awg", "AWG", "22"), O_("swg", "SWG", ""), O_("d", "Diámetro", "", "mm"), O_("a", "Sección", "", "mm²")])
 def _gauge(v):
@@ -1442,18 +1710,26 @@ def _gauge(v):
     return [row("Diámetro", d, "mm"), row("Sección", a, "mm²"), row("AWG (exacto)", Plain(awg)), row("AWG más cercano", float(round(awg))),
             row("SWG más cercano", float(swg)), row("Diámetro SWG", SWG[swg], "mm"), row("Sección IEC comercial ≥", float(next((x for x in IEC if x >= a), IEC[-1])), "mm²"),
             row("Circular mils", a * 1973.525, "cmil"), row("Resistencia (Cu, 20 °C)", 0.01724 * 1000 / a, "Ω/km")]
+
+
 @calc("Normas y conversiones", "Series de valores normalizados (E3 … E96)", "Los valores de una década de la serie elegida.",
       [C_("s", "Serie", ["E3", "E6", "E12", "E24", "E96"], "E12")])
 def _eser(v):
     vals = SERIES[v["s"]]
     return [row(f"{v['s']} ({len(vals)} valores)", "  ".join(f"{x:g}" for x in vals)), row("Tolerancia típica", {"E3": "±40 %", "E6": "±20 %", "E12": "±10 %", "E24": "±5 %", "E96": "±1 %"}[v["s"]]),
             row("Razón entre valores", 10 ** (1 / len(vals)))]
+
+
 UNITS = {}
 CAT_ORDER = []
+
+
 def _u(cat, d):
     CAT_ORDER.append(cat)
     for k, f in d.items():
         UNITS[k] = (cat, f)
+
+
 _u("Longitud", {"m": 1, "km": 1e3, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "µm": 1e-6, "nm": 1e-9, "pm": 1e-12, "Å": 1e-10, "in": 0.0254, "ft": 0.3048, "yd": 0.9144,
                 "mi": 1609.344, "nmi": 1852, "mil": 2.54e-5, "thou": 2.54e-5, "µin": 2.54e-8, "AU": 149597870700, "ly": 9460730472580800, "pc": 3.0856775814914e16})
 _u("Masa", {"kg": 1, "g": 1e-3, "mg": 1e-6, "ug": 1e-9, "µg": 1e-9, "t": 1e3, "lb": 0.45359237, "oz": 0.028349523125, "gr": 6.479891e-5, "ct": 2e-4, "st": 6.35029318,
@@ -1497,6 +1773,8 @@ _u("Datos", {"bit": 0.125, "kbit": 125, "Mbit": 125000, "Gbit": 1.25e8, "B": 1, 
 _u("Velocidad de datos", {"bps": 1, "kbps": 1e3, "Mbps": 1e6, "Gbps": 1e9, "B/s": 8, "kB/s": 8e3, "MB/s": 8e6, "GB/s": 8e9})
 TEMP = {"°C", "°F", "K", "°R", "°Re", "C", "F", "degC", "degF"}
 FUEL = {"km/L": 1.0, "mpg": 0.425143707, "mpgUK": 0.354006189}
+
+
 def convert_units(x, a, b):
     if a in TEMP and b in TEMP:
         k = (x + 273.15 if a in ("°C", "C", "degC") else (x - 32) * 5 / 9 + 273.15 if a in ("°F", "F", "degF")
@@ -1511,6 +1789,8 @@ def convert_units(x, a, b):
     if UNITS[a][0] != UNITS[b][0]:
         raise ValueError(f"No se puede convertir {UNITS[a][0].lower()} a {UNITS[b][0].lower()}.")
     return x * UNITS[a][1] / UNITS[b][1]
+
+
 @calc("Normas y conversiones", "Conversor de unidades (todas las equivalencias)", "Escribí los símbolos (m, in, kg, lb, psi, atm, µF, kΩ, Ci, rem, MB/s, °C, °F, mpg, L/100km…). Muestra la equivalencia en TODAS las unidades de esa magnitud.",
       [N_("x", "Valor", "1"), T_("a", "De", "atm"), T_("b", "A", "psi")])
 def _unit(v):
@@ -1526,6 +1806,8 @@ def _unit(v):
     elif a in FUEL or a == "L/100km":
         out += [row("— Rendimiento de combustible —", "")] + [row(f"  en {u}", Plain(convert_units(v["x"], a, u))) for u in ("km/L", "mpg", "mpgUK", "L/100km") if u != a]
     return out
+
+
 @calc("Normas y conversiones", "Unidades disponibles por magnitud", "Lista de todos los símbolos que entiende el conversor.", [C_("m", "Magnitud", ["(todas)"] + sorted(set(CAT_ORDER)) + ["Temperatura", "Rendimiento de combustible"])])
 def _units_list(v):
     if v["m"] == "Temperatura":
@@ -1534,12 +1816,18 @@ def _units_list(v):
         return [row("Rendimiento", "km/L  mpg  mpgUK  L/100km")]
     cats = CAT_ORDER if v["m"] == "(todas)" else [v["m"]]
     return [row(c, "  ".join(u for u, (cc, f) in UNITS.items() if cc == c)) for c in cats]
+
+
+
+# ---- Física
 @calc("Física", "Cinemática (MRUA)", "x = x0 + v0·t + ½at², v = v0 + at.",
       [N_("v0", "v0", "0", "m/s"), N_("a", "a", "9.81", "m/s²"), N_("t", "t", "3", "s"), N_("x0", "x0", "0", "m")])
 def _kin(v):
     vf = v["v0"] + v["a"] * v["t"]
     x = v["x0"] + v["v0"] * v["t"] + 0.5 * v["a"] * v["t"] ** 2
     return [row("Velocidad final", vf, "m/s"), row("Posición", x, "m"), row("Desplazamiento", x - v["x0"], "m"), row("Velocidad media", (x - v["x0"]) / v["t"], "m/s")]
+
+
 @calc("Física", "Tiro oblicuo", "Alcance, altura máxima y tiempo de vuelo.",
       [N_("v", "v0", "30", "m/s"), N_("a", "Ángulo", "45", "°"), N_("h", "Altura inicial", "0", "m"), N_("g", "g", "9.80665", "m/s²")])
 def _proj(v):
@@ -1548,15 +1836,21 @@ def _proj(v):
     t = (vy + math.sqrt(vy * vy + 2 * v["g"] * v["h"])) / v["g"]
     return [row("Tiempo de vuelo", t, "s"), row("Alcance", vx * t, "m"), row("Altura máxima", v["h"] + vy * vy / (2 * v["g"]), "m"),
             row("Velocidad al llegar", math.hypot(vx, vy - v["g"] * t), "m/s")]
+
+
 @calc("Física", "Energía y momento", "Ec = ½mv², Ep = mgh, p = mv.",
       [N_("m", "Masa", "1", "kg"), N_("v", "Velocidad", "10", "m/s"), N_("h", "Altura", "5", "m")])
 def _en(v):
     ec, ep = 0.5 * v["m"] * v["v"] ** 2, v["m"] * 9.80665 * v["h"]
     return [row("Energía cinética", ec, "J"), row("Energía potencial", ep, "J"), row("Energía mecánica", ec + ep, "J"), row("Momento lineal", v["m"] * v["v"], "kg·m/s")]
+
+
 @calc("Física", "Péndulo simple", "T = 2π√(L/g) (ángulos chicos).", [N_("l", "Longitud", "1", "m"), N_("g", "g", "9.80665", "m/s²")])
 def _pen(v):
     t = 2 * math.pi * math.sqrt(v["l"] / v["g"])
     return [row("Período", t, "s"), row("Frecuencia", 1 / t, "Hz")]
+
+
 @calc("Física", "Gases ideales (PV = nRT)", "Dejá UNA variable en blanco (SI: Pa, m³, mol, K).",
       [O_("p", "Presión", "101325", "Pa"), O_("v", "Volumen", "0.0224", "m³"), O_("n", "Moles", "1", "mol"), O_("t", "Temperatura", "", "K")])
 def _gas(v):
@@ -1570,6 +1864,8 @@ def _gas(v):
     elif blank[0] == "n": n = p * V / (R * T)
     else: T = p * V / (n * R)
     return [row("Presión", p, "Pa"), row("Volumen", V, "m³"), row("Moles", n, "mol"), row("Temperatura", T, "K"), row("Temperatura", T - 273.15, "°C")]
+
+
 @calc("Física", "Relatividad especial", "Factor de Lorentz, dilatación, contracción y energía.",
       [N_("v", "Velocidad", "0.8"), C_("u", "Unidad", ["fracción de c", "m/s", "km/s"]), N_("m", "Masa en reposo", "1", "kg")])
 def _rel(v):
@@ -1581,6 +1877,8 @@ def _rel(v):
     return [row("β = v/c", b), row("γ", g), row("Dilatación: 1 s propio →", g, "s"), row("Contracción: 1 m propio →", 1 / g, "m"),
             row("Energía en reposo", v["m"] * c * c, "J"), row("Energía cinética", (g - 1) * v["m"] * c * c, "J"),
             row("Energía total", g * v["m"] * c * c, "J"), row("Momento", g * v["m"] * b * c, "kg·m/s")]
+
+
 @calc("Física", "Desintegración radiactiva", "N(t) = N0·2^(−t/T½).",
       [N_("n0", "Cantidad inicial N0 (o A0)", "1000"), N_("th", "Semivida T½", "8.02", ""), N_("t", "Tiempo t", "30", ""),
        C_("u", "Unidad de tiempo (T½ y t)", ["días", "s", "min", "h", "años"])])
@@ -1591,12 +1889,16 @@ def _dec(v):
     nt = v["n0"] * 2 ** (-t / th)
     return [row("N(t)", nt), row("Fracción restante", nt / v["n0"] * 100, "%"), row("λ", lam, "1/s"), row("Vida media τ", 1 / lam / f, v["u"]),
             row("Actividad inicial λN0", lam * v["n0"], "Bq"), row("Actividad en t", lam * nt, "Bq"), row("Tiempo hasta el 1%", th * math.log2(100) / f, v["u"])]
+
+
 @calc("Física", "Atenuación de radiación (blindaje)", "I = I0·e^(−μx), capa hemirreductora y decirreductora.",
       [N_("mu", "μ (coef. de atenuación lineal)", "0.7", "1/cm"), N_("x", "Espesor", "2", "cm")])
 def _shield(v):
     return [row("I/I0", math.exp(-v["mu"] * v["x"])), row("Atenuación", (1 - math.exp(-v["mu"] * v["x"])) * 100, "%"),
             row("HVL (capa hemirreductora)", math.log(2) / v["mu"], "cm"), row("TVL (capa decirreductora)", math.log(10) / v["mu"], "cm"),
             row("Camino libre medio", 1 / v["mu"], "cm")]
+
+
 @calc("Física", "Masa ↔ energía (E = mc²)", "Conversión con unidades nucleares.",
       [N_("m", "Masa", "1", ""), C_("u", "Unidad", ["u (uma)", "kg", "g", "MeV/c²"])])
 def _emc(v):
@@ -1604,6 +1906,8 @@ def _emc(v):
     kg = {"u (uma)": 1.66053906660e-27, "kg": 1.0, "g": 1e-3, "MeV/c²": 1.602176634e-13 / c ** 2}[v["u"]] * v["m"]
     e = kg * c * c
     return [row("Masa", kg, "kg"), row("Energía", e, "J"), row("Energía", e / 1.602176634e-19, "eV"), row("Energía", e / 3.6e6, "kWh"), row("Equivalente en TNT", e / 4.184e9, "t")]
+
+
 @calc("Física", "Fotón: energía, frecuencia y λ", "Completá UNO de los tres.",
       [O_("l", "Longitud de onda", "500", "nm"), O_("f", "Frecuencia", "", "Hz"), O_("e", "Energía", "", "eV")])
 def _ph(v):
@@ -1613,25 +1917,36 @@ def _ph(v):
         raise ValueError("Completá un solo campo.")
     f = c / (v["l"] * 1e-9) if g[0] == "l" else v["f"] if g[0] == "f" else v["e"] * q / h
     return [row("Frecuencia", f, "Hz"), row("Longitud de onda", c / f, "m"), row("Energía", h * f / q, "eV"), row("Energía", h * f, "J"), row("Momento", h * f / c, "kg·m/s")]
+
+
 @calc("Física", "Cuerpo negro (Wien y Stefan–Boltzmann)", "λ_max y potencia radiada.", [N_("t", "Temperatura", "5772", "K"), O_("a", "Área", "1", "m²")])
 def _bb(v):
     out = [row("λ máxima (Wien)", 2.897771955e-3 / v["t"], "m"), row("Emitancia radiante σT⁴", 5.670374419e-8 * v["t"] ** 4, "W/m²")]
     if v["a"]:
         out.append(row("Potencia total", 5.670374419e-8 * v["t"] ** 4 * v["a"], "W"))
     return out
+
+
 @calc("Física", "Ley de Coulomb", "F, campo y energía potencial entre dos cargas puntuales.",
       [N_("q1", "q1", "1u", "C"), N_("q2", "q2", "-2u", "C"), N_("r", "Distancia", "0.1", "m")])
 def _cou(v):
     k = 8.9875517923e9
     return [row("Fuerza", k * v["q1"] * v["q2"] / v["r"] ** 2, "N"), row("Campo de q1 en r", k * v["q1"] / v["r"] ** 2, "V/m"),
             row("Energía potencial", k * v["q1"] * v["q2"] / v["r"], "J"), row("Potencial de q1 en r", k * v["q1"] / v["r"], "V")]
+
+
 @calc("Física", "Lente delgada", "1/f = 1/do + 1/di.", [N_("f", "Distancia focal", "10", "cm"), N_("do", "Distancia al objeto", "30", "cm")])
 def _lens(v):
     di = 1 / (1 / v["f"] - 1 / v["do"])
     return [row("Distancia a la imagen", di, "cm"), row("Aumento", -di / v["do"]), row("Imagen", "real e invertida" if di > 0 else "virtual y derecha")]
+
+
 @calc("Física", "Velocidad del sonido en el aire", "v = 331.3·√(1 + T/273.15).", [N_("t", "Temperatura", "20", "°C")])
 def _snd(v):
     return [row("Velocidad del sonido", 331.3 * math.sqrt(1 + v["t"] / 273.15), "m/s")]
+
+
+# ---- Química
 ATOM = dict(H=1.008, D=2.014, He=4.0026, Li=6.94, Be=9.0122, B=10.81, C=12.011, N=14.007, O=15.999, F=18.998, Ne=20.180, Na=22.990, Mg=24.305,
             Al=26.982, Si=28.085, P=30.974, S=32.06, Cl=35.45, Ar=39.948, K=39.098, Ca=40.078, Sc=44.956, Ti=47.867, V=50.942, Cr=51.996,
             Mn=54.938, Fe=55.845, Co=58.933, Ni=58.693, Cu=63.546, Zn=65.38, Ga=69.723, Ge=72.630, As=74.922, Se=78.971, Br=79.904, Kr=83.798,
@@ -1640,6 +1955,8 @@ ATOM = dict(H=1.008, D=2.014, He=4.0026, Li=6.94, Be=9.0122, B=10.81, C=12.011, 
             Sm=150.36, Eu=151.96, Gd=157.25, Tb=158.93, Dy=162.50, Ho=164.93, Er=167.26, Tm=168.93, Yb=173.05, Lu=174.97, Hf=178.49,
             Ta=180.95, W=183.84, Re=186.21, Os=190.23, Ir=192.22, Pt=195.08, Au=196.97, Hg=200.59, Tl=204.38, Pb=207.2, Bi=208.98, Po=209.0,
             Rn=222.0, Ra=226.0, Th=232.04, U=238.03, Pu=244.0)
+
+
 def parse_formula(s):
     s = s.replace("·", ".").replace("•", ".")
     total = {}
@@ -1670,6 +1987,8 @@ def parse_formula(s):
         for k, c in stack[0].items():
             total[k] = total.get(k, 0) + c * mult
     return total
+
+
 @calc("Química", "Masa molar de una fórmula", "Admite paréntesis e hidratos: Ca(OH)2, CuSO4·5H2O, Al2(SO4)3.",
       [T_("f", "Fórmula", "H2SO4"), O_("m", "Masa de muestra (opcional)", "10", "g")])
 def _mm(v):
@@ -1681,6 +2000,8 @@ def _mm(v):
         n = v["m"] / M
         out += [row("Moles en la muestra", n, "mol"), row("Moléculas", n * 6.02214076e23)]
     return out
+
+
 @calc("Química", "Molaridad y diluciones", "C1·V1 = C2·V2: dejá UNO en blanco.",
       [O_("c1", "C1", "2", "mol/L"), O_("v1", "V1", "", "L"), O_("c2", "C2", "0.5", "mol/L"), O_("v2", "V2", "1", "L")])
 def _dil(v):
@@ -1693,6 +2014,8 @@ def _dil(v):
     elif b[0] == "c2": c2 = c1 * v1 / v2
     else: v2 = c1 * v1 / c2
     return [row("C1", c1, "mol/L"), row("V1", v1, "L"), row("C2", c2, "mol/L"), row("V2", v2, "L"), row("Solvente a agregar", v2 - v1, "L")]
+
+
 @calc("Química", "pH y pOH", "Completá UNO: pH, pOH, [H⁺] o [OH⁻] (a 25 °C).",
       [O_("ph", "pH", "3"), O_("poh", "pOH", ""), O_("h", "[H⁺]", "", "mol/L"), O_("oh", "[OH⁻]", "", "mol/L")])
 def _ph2(v):
@@ -1702,6 +2025,8 @@ def _ph2(v):
     ph = v["ph"] if g[0] == "ph" else 14 - v["poh"] if g[0] == "poh" else -math.log10(v["h"]) if g[0] == "h" else 14 + math.log10(v["oh"])
     return [row("pH", ph), row("pOH", 14 - ph), row("[H⁺]", 10 ** -ph, "mol/L"), row("[OH⁻]", 10 ** (ph - 14), "mol/L"),
             row("Carácter", "ácido" if ph < 7 else "básico" if ph > 7 else "neutro")]
+
+
 @calc("Química", "Ácido o base débil", "pH con la ecuación cuadrática exacta (Ka o Kb).",
       [N_("k", "Ka (o Kb)", "1.8e-5"), N_("c", "Concentración", "0.1", "mol/L"), C_("t", "Es", ["Ácido débil", "Base débil"])])
 def _weak(v):
@@ -1709,6 +2034,9 @@ def _weak(v):
     x = (-k + math.sqrt(k * k + 4 * k * c)) / 2
     ph = -math.log10(x) if v["t"].startswith("Á") else 14 + math.log10(x)
     return [row("pH", ph), row("Grado de ionización", x / c * 100, "%"), row("Concentración ionizada", x, "mol/L"), row("pKa/pKb", -math.log10(k))]
+
+
+# ---- Matemática
 def poly_rows(coefs):
     cs = [sp.nsimplify(c, rational=True) for c in coefs]
     while cs and cs[0] == 0:
@@ -1737,23 +2065,35 @@ def poly_rows(coefs):
     out.append(row("Suma de raíces (−an−1/an)", float(-cs[1] / cs[0])))
     out.append(row("Producto de raíces", float((-1) ** n * cs[-1] / cs[0])))
     return out
+
+
 @calc("Matemática", "Ecuación lineal  ax + b = 0", "Grado 1.", [N_("a", "a", "2"), N_("b", "b", "-6")])
 def _p1(v):
     return poly_rows([v["a"], v["b"]])
+
+
 @calc("Matemática", "Ecuación cuadrática  ax² + bx + c = 0", "Grado 2 (fórmula general).", [N_("a", "a", "1"), N_("b", "b", "-3"), N_("c", "c", "2")])
 def _p2(v):
     return poly_rows([v["a"], v["b"], v["c"]])
+
+
 @calc("Matemática", "Ecuación cúbica  ax³ + bx² + cx + d = 0", "Grado 3 (Cardano).", [N_("a", "a", "1"), N_("b", "b", "-6"), N_("c", "c", "11"), N_("d", "d", "-6")])
 def _p3(v):
     return poly_rows([v["a"], v["b"], v["c"], v["d"]])
+
+
 @calc("Matemática", "Ecuación cuártica  ax⁴ + bx³ + cx² + dx + e = 0", "Grado 4 (Ferrari).",
       [N_("a", "a", "1"), N_("b", "b", "-10"), N_("c", "c", "35"), N_("d", "d", "-50"), N_("e", "e", "24")])
 def _p4(v):
     return poly_rows([v["a"], v["b"], v["c"], v["d"], v["e"]])
+
+
 @calc("Matemática", "Polinomio de grado n", "Coeficientes de mayor a menor grado, separados por coma (ej: 1, 0, -5, 0, 4 → x⁴ − 5x² + 4). Cualquier grado.",
       [T_("c", "Coeficientes", "1, 0, 0, 0, 0, -1")])
 def _pn(v):
     return poly_rows(nums(v["c"]))
+
+
 @calc("Matemática", "Estadística de una lista", "Media, mediana, desvío, mínimo, máximo y suma.", [T_("l", "Datos", "2, 4, 4, 4, 5, 5, 7, 9")])
 def _st(v):
     d = sorted(nums(v["l"]))
@@ -1763,16 +2103,23 @@ def _st(v):
     return [row("n", float(n)), row("Suma", sum(d)), row("Media", m), row("Mediana", d[n // 2] if n % 2 else (d[n // 2 - 1] + d[n // 2]) / 2),
             row("Desvío poblacional", math.sqrt(var)), row("Desvío muestral", math.sqrt(var * n / (n - 1)) if n > 1 else 0.0),
             row("Mínimo", d[0]), row("Máximo", d[-1])]
+
+
 @calc("Matemática", "Bases numéricas", "Convierte entre binario, octal, decimal y hexadecimal.",
       [T_("x", "Número", "255"), C_("b", "Base de entrada", ["10", "2", "8", "16"])])
 def _base(v):
     n = int(v["x"].strip(), int(v["b"]))
     return [row("Decimal", str(n)), row("Binario", format(n, "b")), row("Octal", format(n, "o")), row("Hexadecimal", format(n, "X"))]
+
+
 CALC_CATS = []
 for _c in CALCS:
     if _c["cat"] not in CALC_CATS:
         CALC_CATS.append(_c["cat"])
+
+
 def run_calc(c, texts, deg=True, mem=None, ans=0):
+    """texts: dict clave -> texto. Devuelve lista de filas (etiqueta, valor, unidad)."""
     vals = {}
     for k, label, d, u, kind in c["fields"]:
         t = (texts.get(k, d) or "").strip()
@@ -1785,14 +2132,22 @@ def run_calc(c, texts, deg=True, mem=None, ans=0):
         else:
             vals[k] = t
     return c["fn"](vals)
-#§ tipografías
+
+
+
+
+# ------------------------------------------------------------ tipografías ---
 FONTS = {"Serif": ["Times New Roman", "DejaVu Serif", "Georgia", "Liberation Serif", "Times"],
          "Sans": ["Segoe UI", "Helvetica Neue", "DejaVu Sans", "Liberation Sans", "Helvetica", "Arial"],
          "Mono": ["Consolas", "DejaVu Sans Mono", "Liberation Mono", "Courier New", "Courier"],
          "Redondeada": ["Comic Sans MS", "Comic Neue", "Chalkboard SE", "Arial Rounded MT Bold", "Quicksand", "Verdana"],
          "Manuscrita": ["Segoe Script", "Brush Script MT", "Lucida Handwriting", "URW Chancery L", "Z003"],
          "Pixel": None}
+
+
 class Pix:
+    """Texto pixelado: rasteriza con FreeType (sin suavizado) y dibuja cuadraditos."""
+
     def __init__(self):
         self.cache, self.ok = {}, False
         try:
@@ -1803,6 +2158,7 @@ class Pix:
             self.ok = self.raster("Ag1", 9) is not None
         except Exception:
             self.ok = False
+
     def raster(self, t, b):
         key = (t, b)
         if key in self.cache:
@@ -1835,6 +2191,7 @@ class Pix:
             res = None
         self.cache[key] = res
         return res
+
     def get(self, t, px, maxw=None):
         if px < 15:
             b, k = max(8, int(px * 0.9)), 1
@@ -1850,9 +2207,11 @@ class Pix:
             r = self.raster(t, b) or r
         runs, w, h, base = r
         return runs, (w + 1) * k, h * k, base * k, k
+
     def width(self, t, px):
         r = self.get(t, px)
         return r[1] if r else 0
+
     def draw(self, cv, x, y, t, px, fill, anchor="sw", tag=None, maxw=None):
         r = self.get(t, px, maxw)
         if not r:
@@ -1863,25 +2222,34 @@ class Pix:
             for c0, c1 in row:
                 cv.create_rectangle(x0 + c0 * k, y0 + ri * k, x0 + c1 * k, y0 + (ri + 1) * k,
                                     fill=fill, width=0, tags=tag)
+
+
 PIX = Pix()
-#§ dibujo del editor
+
+
+# ------------------------------------------------------ dibujo del editor ---
 OPD = {"-": "−", "*": "×"}
 OPCH = "+-*×÷−=→"
 DISP = {"asin": "sin⁻¹", "acos": "cos⁻¹", "atan": "tan⁻¹", "asinh": "sinh⁻¹", "acosh": "cosh⁻¹",
         "atanh": "tanh⁻¹", "log10": "log₁₀", "log2": "log₂"}
+
+
 class View:
     def __init__(self, cv, ed, app):
         self.cv, self.ed, self.app = cv, ed, app
         self.fonts, self.cache, self.pos, self.th = {}, {}, {}, None
         self.plist, self.off = [], 0
+
     def font(self, px, it=False):
         k = (max(6, int(round(px))), bool(it))
         if k not in self.fonts:
             self.fonts[k] = tkfont.Font(family=self.app.dfam or "Times New Roman", size=-k[0],
                                         slant="italic" if it else "roman")
         return self.fonts[k]
+
     def tw(self, t, px, it=False):
         return PIX.width(t, px) if self.app.dpix else self.font(px, it).measure(t)
+
     def txt(self, x, y, t, px, it, anchor):
         fill = self.th["fg"]
         if self.app.dpix:
@@ -1892,6 +2260,7 @@ class View:
             self.cv.create_text(x, y + f.metrics("descent"), text=t, anchor="sw", font=f, fill=fill)
         else:
             self.cv.create_text(x, y, text=t, anchor="center", font=f, fill=fill)
+
     def lay(self, row, px):
         key = (id(row), int(round(px)))
         if key in self.cache:
@@ -1912,6 +2281,7 @@ class View:
             res = (x, a, d, pl)
         self.cache[key] = res
         return res
+
     def node(self, n, px, pa):
         L = lambda r, p: self.lay(r, p)[:3]
         k, P, K = n.kind, [], []
@@ -2046,6 +2416,7 @@ class View:
             K += [(R[1], (W - bw_) / 2, yb, lp), (R[2], (W - bw_) / 2 + wv + arw, yb, lp), (R[0], W + 0.15 * px, 0, px)]
             return W + 0.15 * px + wf, af, max(df, yb + max(dv, dt)), dict(p=P, k=K)
         return 0, 0, 0, dict(p=[], k=[])
+
     def drw(self, row, x, y, px):
         w, a, d, pl = self.lay(row, px)
         cv, th = self.cv, self.th
@@ -2065,6 +2436,7 @@ class View:
                 self.dnode(g, x + ox, y)
         self.pos[(id(row), len(row.items))] = (x + w, y, a, d)
         self.plist.append((row, len(row.items), x + w, y, a, d))
+
     def dnode(self, g, x, y):
         cv, fg = self.cv, self.th["fg"]
         for p in g["p"]:
@@ -2082,6 +2454,7 @@ class View:
                 cv.create_line(*flat, smooth=sm, width=wd, fill=fg, capstyle="round")
         for r, dx, dy, cp in g["k"]:
             self.drw(r, x + dx, y + dy, cp)
+
     def render(self, th, W, H):
         self.cv.delete("all")
         self.th, self.cache, self.pos, self.plist, self.off = th, {}, {}, [], 0
@@ -2100,9 +2473,13 @@ class View:
             if x > W - 30:
                 self.off = W - 30 - x
                 self.cv.move("all", self.off, 0)
-#§ teclado
+
+
+# ------------------------------------------------------------- teclado ---
 def K(l, s="", a=None, sa=None, st="fn", span=1):
     return (l, s, a, sa, st, span)
+
+
 ROWS = [
     [K("SHIFT", a="SHIFT", st="sp"), K("DEG", "FMT", "DEG", "FMT", "sp"), K("GRAPH", "SOLVE", "GRAPH", "F:solve", "sp"),
      K("CONST", "CALC", "CONST", "CALCS", "sp"), K("HIST", "CLR", "HIST", "HISTCLR", "sp"), K("TEMA", "CONF", "THEME", "SETTINGS", "sp"), K("S⇔D", "VAR", "SD", "VARS", "sp")],
@@ -2128,7 +2505,9 @@ ROWS = [
      K("=", a="EQ", st="eq", span=3)],
 ]
 OPSTART = "+-*×÷^/%!"
-#§ distribución
+
+
+# --------------------------------------------------------- distribución ---
 KEYS_SCI = [k for row in ROWS[:7] for k in row]
 NUM_POS = []
 for _r, _row in enumerate(ROWS[7:]):
@@ -2137,7 +2516,10 @@ for _r, _row in enumerate(ROWS[7:]):
         NUM_POS.append((_k, _r, _c, _k[5]))
         _c += _k[5]
 CANDS = [("top", 7), ("left", 7), ("left", 9), ("left", 11), ("left", 14)]
+
+
 def compute_cells(W, H, pos, cols):
+    """Devuelve ([(tecla, x, y, w, h)], [(ancho_celda, alto_celda) por bloque])."""
     rs = -(-len(KEYS_SCI) // cols)
     cells = []
     if pos == "top":
@@ -2160,6 +2542,8 @@ def compute_cells(W, H, pos, cols):
             cells.append((k, sw + gap + c * ncw, r * nh, ncw * sp_, nh))
         info = [(cw, ch), (ncw, nh)]
     return cells, info
+
+
 def layout_score(info):
     s = 0.0
     for cw, ch in info:
@@ -2168,10 +2552,14 @@ def layout_score(info):
         if small < 1:
             s += (1 - small) * 3
     return s
-#§ teclas suavizadas (PIL)
+
+
+# ------------------------------------------------- teclas suavizadas (PIL) ---
 def hexrgb(c, a=255):
     c = c.lstrip("#")
     return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), a)
+
+
 def key_geom(w, h, gap, deco):
     g = max(2.0, min(w, h) * gap / 100.0)
     bx, by, bw, bh, m = g, g, w - 2 * g, h - 2 * g, 0.0
@@ -2179,6 +2567,8 @@ def key_geom(w, h, gap, deco):
         m = bh * {"Gato": 0.2, "Conejo": 0.42, "Osito": 0.26}[deco]
         by, bh = by + m, bh - m
     return bx, by, bw, bh, m
+
+
 def _ears_pil(d, deco, bx, by, bw, eh, col, ear, out, S, ew=None):
     ew = ew or (min(bw * 0.2, eh * 0.9) if deco == "Conejo" else min(bw * 0.28, eh * 1.3))
     for side in (0, 1):
@@ -2197,11 +2587,16 @@ def _ears_pil(d, deco, bx, by, bw, eh, col, ear, out, S, ew=None):
             dd = eh * 1.05
             d.ellipse((x0, by - eh * 0.85, x0 + dd, by - eh * 0.85 + dd), fill=col, outline=out, width=S)
             d.ellipse((x0 + dd * 0.25, by - eh * 0.85 + dd * 0.25, x0 + dd * 0.75, by - eh * 0.85 + dd * 0.75), fill=ear)
+
+
 def _png(im):
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+
+
 def key_art(w, h, style, deco, base, col, ear, state, acc, disp, gap, rad, face):
+    """Dibuja el cuerpo de una tecla con suavizado (supermuestreo 4x). Devuelve PhotoImage."""
     W, H = max(4, int(round(w))), max(4, int(round(h)))
     S = 1 if style == "Pixel" else 4
     im = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
@@ -2232,6 +2627,7 @@ def key_art(w, h, style, deco, base, col, ear, state, acc, disp, gap, rad, face)
         d.rounded_rectangle((bx, by + 2 * S * dn, bx + bw, by + bh - off + 2 * S * dn), r * 0.8, fill=fillc)
     elif style == "Pixel":
         c, s = max(2, int(min(bw, bh) * 0.14) // 2 * 2), (3 if not dn else 1)
+
         def cut(x1, y1, x2, y2):
             return [(x1 + c, y1), (x2 - c, y1), (x2 - c, y1 + c), (x2, y1 + c), (x2, y2 - c), (x2 - c, y2 - c), (x2 - c, y2),
                     (x1 + c, y2), (x1 + c, y2 - c), (x1, y2 - c), (x1, y1 + c), (x1 + c, y1 + c)]
@@ -2240,7 +2636,7 @@ def key_art(w, h, style, deco, base, col, ear, state, acc, disp, gap, rad, face)
         pts = cut(bx + o, by + o, bx + bw - s + o, by + bh - s + o)
         d.polygon(pts, fill=fillc)
         d.line(pts + [pts[0]], fill=hexrgb(shade(col, 0.5)), width=2)
-    else:
+    else:  # Neón
         rr = r * 0.9
         d.rounded_rectangle((bx, by, bx + bw, by + bh), rr, outline=hexrgb(shade(acc, 0.45)), width=4 * S)
         d.rounded_rectangle((bx + S, by + S, bx + bw - S, by + bh - S), rr,
@@ -2257,13 +2653,17 @@ def key_art(w, h, style, deco, base, col, ear, state, acc, disp, gap, rad, face)
     if S > 1:
         im = im.resize((W, H), getattr(getattr(Image, "Resampling", Image), "LANCZOS"))
     return _png(im)
+
+
 def deco_art(deco, col, ear, out, w=170, h=44):
     S = 4
     im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     _ears_pil(d, deco, 10 * S, (h - 3) * S, (w - 20) * S, (h - 6) * S, hexrgb(col), hexrgb(ear), hexrgb(out), S, ew=(26 * S if deco == "Conejo" else 40 * S))
     return _png(im.resize((w, h), getattr(getattr(Image, "Resampling", Image), "LANCZOS")))
-#§ información del resultado
+
+
+# ------------------------------------------------ información del resultado ---
 INFO_SECS = [("formas", "Formas de escribirlo (decimal, científica, técnica…)"), ("tipo", "Clasificación: conjuntos numéricos y propiedades"),
              ("periodico", "Parte decimal: finita, periódica o irracional"), ("primos", "Factorización y primos cercanos"),
              ("bases", "Otras bases, romano y en palabras"), ("digitos", "Dígitos"), ("funciones", "Operaciones con el número"),
@@ -2273,13 +2673,18 @@ UN_ES = ["cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho
          "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidós", "veintitrés", "veinticuatro", "veinticinco", "veintiséis", "veintisiete", "veintiocho", "veintinueve"]
 DEC_ES = ["", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"]
 CEN_ES = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos"]
+
+
 def palabras(n):
+    """Entero → palabras en español (hasta 10^18)."""
     if n < 0:
         return "menos " + palabras(-n)
     if n >= 10 ** 18:
         return "(demasiado grande)"
+
     def apoc(s):
         return re.sub(r"uno$", "un", re.sub(r"veintiuno$", "veintiún", s))
+
     def w(n):
         if n < 30:
             return UN_ES[n]
@@ -2297,6 +2702,8 @@ def palabras(n):
                 s = uno if m == 1 else apoc(w(m)) + " " + plu
                 return s + (" " + w(r) if r else "")
     return w(n)
+
+
 def romano(n):
     if not 1 <= n <= 3999:
         return None
@@ -2306,7 +2713,10 @@ def romano(n):
             out += s
             n -= v
     return out
+
+
 def pp(v):
+    """Embellece textos de SymPy para mostrarlos: Interval.open(-oo, 0) → (-∞, 0), x**2 → x^2, EmptySet → ∅."""
     if not isinstance(v, str):
         return v
     v = re.sub(r"Interval\.open\(([^,()]+), ([^,()]+)\)", r"(\1, \2)", v)
@@ -2316,8 +2726,12 @@ def pp(v):
     v = v.replace("EmptySet", "∅ (ninguno)").replace("Union(", "unión de (").replace("Reals", "ℝ").replace("FiniteSet(", "{").replace("**", "^")
     v = re.sub(r"\bzoo\b", "no definido (∞ complejo)", v)
     return re.sub(r"\boo\b", "∞", v)
+
+
 def tmo(fn, secs=3.0, default=None):
+    """Ejecuta fn con tiempo máximo (si tarda demasiado devuelve default; el cálculo sigue en segundo plano)."""
     box = {}
+
     def run():
         try:
             box["v"] = fn()
@@ -2327,10 +2741,15 @@ def tmo(fn, secs=3.0, default=None):
     th.start()
     th.join(secs)
     return box.get("v", default)
+
+
 def _trim_f(d):
     s = format(d, "f")
     return s.rstrip("0").rstrip(".") if "." in s else s
+
+
 def dec_formats(val, digits=15):
+    """val real (sympy) → dict con 'normal', 'sci', 'tech', 'si' con `digits` cifras significativas."""
     from decimal import Decimal, getcontext
     getcontext().prec = digits + 12
     d = Decimal(str(sp.N(val, digits + 8)))
@@ -2346,7 +2765,10 @@ def dec_formats(val, digits=15):
     si = (mant + (" " + p if p else "")) if p is not None else tech
     normal = _trim_f(d) if -9 <= e <= digits + 6 else sci
     return dict(normal=normal, sci=sci, tech=tech, si=si)
+
+
 def decimal_period(p, q):
+    """Fracción p/q positiva irreducible → (parte entera, no periódica, periódica, largo_pre, largo_periodo)."""
     ip, r = divmod(p, q)
     a = b = 0
     qq = q
@@ -2366,7 +2788,10 @@ def decimal_period(p, q):
         rem %= q
     s = "".join(digs)
     return ip, s[:pre], s[pre:pre + per], pre, per
+
+
 def cont_frac(x, n=14):
+    """x real → (términos, convergentes [(p, q)])."""
     import mpmath
     mpmath.mp.dps = 80
     v = mpmath.mpf(str(sp.N(x, 80)))
@@ -2382,6 +2807,8 @@ def cont_frac(x, n=14):
             break
         v = 1 / fr
     return terms, conv
+
+
 CONST_F = {}
 for _k, _i in CINFO.items():
     try:
@@ -2391,9 +2818,14 @@ for _k, _i in CINFO.items():
     except Exception:
         pass
 MATH_K = ("pi", "e", "phi", "s2", "s3", "ln2", "ln10", "gam")
+
+
 def _is_sq(n):
     return n >= 0 and math.isqrt(n) ** 2 == n
+
+
 def int_info(n):
+    """Propiedades de un entero (puede ser negativo). Devuelve dict de listas por sección."""
     out = {"tipo": [], "primos": [], "bases": [], "digitos": []}
     a = abs(n)
     out["tipo"].append(("Signo", "positivo" if n > 0 else "negativo" if n < 0 else "cero"))
@@ -2477,9 +2909,13 @@ def int_info(n):
                        ("Raíz digital", str(1 + (a - 1) % 9) if a else "0"), ("Invertido", s[::-1]),
                        ("Ceros finales", str(len(s) - len(s.rstrip("0")))), ("Frecuencia de cada dígito", "  ".join(f"{d}:{s.count(d)}" for d in "0123456789" if s.count(d)))]
     return out
+
+
 def analyze(r, deg=True, enabled=None, digits=50):
+    """Todo lo que se pueda saber de un resultado. → dict(sections=[(clave, título, [(etiqueta, valor)])], plot=spec|None)."""
     en = lambda k: (enabled or {}).get(k, True)
     secs, plot = [], None
+
     def add(key, title, lines):
         lines = [(l[0], pp(l[1])) for l in lines if l and l[1] not in (None, "")]
         if lines and en(key):
@@ -2537,6 +2973,7 @@ def analyze(r, deg=True, enabled=None, digits=50):
                     pass
         add("formas", title["formas"], L)
         return dict(sections=secs, plot=None)
+    # ------------------------- número
     try:
         val = sp.N(r, digits + 10)
     except Exception:
@@ -2699,6 +3136,8 @@ def analyze(r, deg=True, enabled=None, digits=50):
                 Rc.append(("Forma cerrada posible", f"{cf}   (adivinada por aproximación)"))
     add("reconocer", title["reconocer"], Rc)
     return dict(sections=secs, plot=None)
+
+
 def _sym_info(r, fs, secs, add, title, en):
     L = [("Variables", ", ".join(map(str, fs))), ("Expresión", str(r))]
     x = fs[0]
@@ -2772,11 +3211,15 @@ def _sym_info(r, fs, secs, add, title, en):
         plot = ("none", "tres o más variables: asigná valores a algunas (→A) para graficar")
         add("grafico", title["grafico"], [("Gráfico", plot[1])])
     return dict(sections=secs, plot=plot if en("grafico") else None)
-#§ ajustes
+
+
+# ------------------------------------------------------------- ajustes ---
 STYLES = ["Redondeado", "Píldora", "Plano", "Biselado", "Elevado", "Pixel", "Neón"]
 DECOS = ["Ninguna", "Gato", "Conejo", "Osito"]
 SUG = ("style", "deco", "kfont", "dfont")
 KONAMI = ["up", "up", "down", "down", "left", "right", "left", "right", "b", "a"]
+
+
 def cfg_dir():
     if os.name == "nt":
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -2784,30 +3227,14 @@ def cfg_dir():
         base = os.path.expanduser("~/Library/Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-
-    marker = os.path.join(base, ".arithmos_data_name")
-
+    p = os.path.join(base, "CalculadoraCW")
     try:
-        with open(marker, "r", encoding="utf-8") as f:
-            previous_name = f.read().strip()
-    except (FileNotFoundError, OSError):
-        previous_name = "CalculadoraCW"
+        os.makedirs(p, exist_ok=True)
+    except Exception:
+        pass
+    return p
 
-    old_dir = os.path.join(base, previous_name)
-    new_dir = os.path.join(base, APP_NAME)
 
-    if previous_name != APP_NAME and os.path.isdir(old_dir):
-        if not os.path.exists(new_dir):
-            shutil.copytree(old_dir, new_dir)
-        else:
-            shutil.copytree(old_dir, new_dir, dirs_exist_ok=True)
-
-    os.makedirs(new_dir, exist_ok=True)
-
-    with open(marker, "w", encoding="utf-8") as f:
-        f.write(APP_NAME)
-
-    return new_dir
 CFG_FILE = os.path.join(cfg_dir(), "config.json")
 DATA_FILE = os.path.join(cfg_dir(), "data.json")
 OLD_FILE = os.path.join(os.path.expanduser("~"), ".calculadora_cw.json")
@@ -2816,12 +3243,16 @@ DEFAULTS = dict(theme="Oscuro", style="Redondeado", deco="Ninguna", kfont="Sans"
                 res_align="Derecha", disp_scale=100, disp_h=0, cursor_blink=True, cursor_ms=530, cursor_w=2, key_gap=5,
                 key_radius=26, key_font=100, opacity=100, topmost=False, deg=True, auto_exit_pow=False, confirm=True,
                 show_shift=True, hover=True, hist_max=200, last_calc="")
+
+
 def load_json(path):
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return None
+
+
 def load_settings():
     s = dict(DEFAULTS)
     old = load_json(CFG_FILE) or (load_json(OLD_FILE) if not os.path.exists(CFG_FILE) else None) or {}
@@ -2829,7 +3260,9 @@ def load_settings():
     s["info_sections"] = {**{k: True for k, _ in INFO_SECS}, **(s.get("info_sections") or {})}
     s["info_collapsed"] = list(s.get("info_collapsed") or [])
     return s
-#§ ayuda
+
+
+# ---------------------------------------------------------------- ayuda ---
 FUNCDOC = """sin cos tan | seno, coseno y tangente (en grados o radianes según DEG/RAD)
 asin acos atan | inversas trigonométricas (devuelven grados o radianes según el modo)
 sinh cosh tanh asinh acosh atanh | hiperbólicas y sus inversas
@@ -2863,6 +3296,8 @@ int( dint( | integral indefinida y definida (∫ y ∫ab); la indefinida devuelv
 diff( diff2( | primera y segunda derivada (d/dx); devuelve la función derivada
 sum( prod( | sumatoria Σ y productoria Π con índice y límites
 lim( | límite; en el campo «→» podés poner ∞ (se escribe oo, inf o SHIFT+i)"""
+
+
 FDOC = {}
 for _l in FUNCDOC.splitlines():
     _n, _d = _l.split(" | ", 1)
@@ -2876,6 +3311,8 @@ ACTDESC = {"SHIFT": "activa las funciones en color (también tocando la tecla Sh
            "PE": "exponente", "M+": "suma el último resultado a la memoria M", "M-": "resta el último resultado de la memoria M",
            "T:→": "guarda el resultado en una variable (5→A)", "INFO": "panel de información del resultado: tipo de número, factorización, decimales, gráfico…", "T:Ans": "último resultado", "T:!": "factorial", "T:%": "porcentaje (÷100)"}
 HINT0 = "Pasá el mouse por una tecla para ver qué hace  ·  F1 ayuda  ·  clic derecho: copiar / pegar"
+
+
 def cursor_path(ed):
     path, r = [], ed.row
     while r.parent is not None:
@@ -2883,6 +3320,8 @@ def cursor_path(ed):
         path.append((n.row.items.index(n), n.rows.index(r)))
         r = n.row
     return [list(p) for p in reversed(path)], ed.i
+
+
 def help_tabs():
     t = []
     rows = []
@@ -2944,8 +3383,11 @@ FUNCIONES PERSONALIZADAS (Ctrl+F)
   También sirven en los gráficos y dentro de otras funciones. Se guardan en el sistema.
 
 GRÁFICOS (Ctrl+G)
-  Hasta 3 funciones de x, rango editable, zoom y desplazamiento, y casillas para graficar la derivada f′ y la primitiva ∫f.
-  La ventana acompaña los cambios de tema.
+  Hasta 8 funciones: y = f(x), z = f(x,y) (mapa de colores o superficie 3D con la casilla 3D) e implícitas como x^2+y^2=4.
+  Se grafica mientras escribís. Las letras sueltas (a, b, k…) se vuelven parámetros con deslizador.
+  Rueda = zoom (Shift: solo x · Ctrl: solo y) · arrastrar = mover · doble clic = vista inicial; al mover se vuelve a muestrear.
+  Raíces, extremos e intersecciones se marcan y se listan abajo; f′, f″ y ∫f de la función elegida; escala log, 1:1, grados/radianes.
+  El botón Ejemplos carga casos listos. El botón «↗ Gráficos» del panel de información abre el resultado actual acá.
 """))
     t.append(("Formatos y comodidades", """FORMATOS DE SALIDA  (SHIFT+DEG, Ctrl+N o menú Resultado)
   Auto        lo que decida el formato general (4700, 1.5e-07 → 1.5×10^-7)
@@ -3004,7 +3446,7 @@ COMODIDADES
             cl.append(f"\n{cur.upper()}")
         cl.append(f"  {c_['name']}\n      {c_['desc']}")
     t.append(("Calculadoras", "\n".join(cl)))
-    t.append(("Personalización", f"""MENÚS
+    t.append(("Personalización", """MENÚS
   Tema: 14 temas (y uno secreto). Cada tema puede traer su estilo, orejitas o fuente; al cambiar de tema volvés a lo tuyo.
   Teclas: estilo (Redondeado, Píldora, Plano, Biselado, Elevado, Pixel, Neón), decoración (orejitas de gato, conejo u osito),
           fuente de las teclas (Serif, Sans, Mono, Redondeada, Manuscrita, Pixel si está disponible)
@@ -3021,7 +3463,7 @@ CONFIGURACIÓN (Ctrl+,)
   Datos: borrar historial, variables o funciones; formatear todo (borra todo lo guardado, incluido lo desbloqueado)
 
 DÓNDE SE GUARDA TODO
-  Windows: %APPDATA%\\{APP_NAME} · macOS: ~/Library/Application Support/{APP_NAME} · Linux: ~/.config/{APP_NAME}
+  Windows: %APPDATA%\\CalculadoraCW · macOS: ~/Library/Application Support/CalculadoraCW · Linux: ~/.config/CalculadoraCW
   config.json (apariencia y ajustes) y data.json (historial, variables y funciones). Se guardan solos.
 
 MODO ANGULAR
@@ -3032,11 +3474,15 @@ RESULTADOS
   Una raíz de polinomio larga se muestra numérica; raices(...) usa fórmulas exactas cuando son razonables.
 """))
     return t
-#§ huevo de pascua: Doom
-DOOM_APPID = "2280"
+
+# --------------------------------------------------- huevo de pascua: Doom ---
+DOOM_APPID = "2280"          # The Ultimate Doom (1993) en Steam
 DOOM_PORTS = [("gzdoom", "GZDoom"), ("chocolate-doom", "Chocolate Doom"), ("crispy-doom", "Crispy Doom"), ("dsda-doom", "DSDA-Doom"),
               ("prboom-plus", "PrBoom+"), ("lzdoom", "LZDoom")]
+
+
 def steam_libraries(extra_roots=None):
+    """Carpetas de Steam y de todas sus bibliotecas (también en otros discos). → (lista de bibliotecas, ¿hay Steam?)"""
     roots = list(extra_roots or [])
     if not extra_roots:
         if os.name == "nt":
@@ -3077,7 +3523,10 @@ def steam_libraries(extra_roots=None):
             seen.add(os.path.normcase(l))
             out.append(l)
     return out, have
+
+
 def find_wad(folder, depth=3):
+    """Busca DOOM.WAD (el de 1993, no DOOM2.WAD) dentro de una carpeta; prefiere la carpeta «base»."""
     found = []
     base_depth = folder.rstrip(os.sep).count(os.sep)
     for dp, dns, fns in os.walk(folder):
@@ -3088,7 +3537,10 @@ def find_wad(folder, depth=3):
                 found.append(os.path.join(dp, fn))
     found.sort(key=lambda p: (0 if os.sep + "base" + os.sep in p.lower() else 1, len(p)))
     return found[0] if found else None
+
+
 def find_doom(custom_dir="", steam_roots=None):
+    """→ dict(wad, dir, steam_client, installed_steam)"""
     libs, have = steam_libraries(steam_roots)
     info = dict(wad=None, dir=None, steam_client=have, installed_steam=False)
     if custom_dir and os.path.isdir(custom_dir):
@@ -3119,7 +3571,10 @@ def find_doom(custom_dir="", steam_roots=None):
                 if w:
                     return info
     return info
+
+
 def find_port():
+    """Un source port de Doom (GZDoom, Chocolate Doom...) en el PATH o en las carpetas habituales de Windows."""
     for exe, nice in DOOM_PORTS:
         p = shutil.which(exe)
         if p:
@@ -3134,6 +3589,8 @@ def find_port():
                         if os.path.isfile(p):
                             return p, nice
     return None, None
+
+
 def open_url(url):
     if os.name == "nt":
         os.startfile(url)
@@ -3141,7 +3598,10 @@ def open_url(url):
         subprocess.Popen(["open", url])
     else:
         subprocess.Popen(["xdg-open", url])
+
+
 def launch_doom(custom_dir="", steam_roots=None, opener=None):
+    """Busca Doom (1993) y lo ejecuta. → (estado, mensaje); estado: 'ok' o 'missing' o 'noport'."""
     info = find_doom(custom_dir, steam_roots)
     port, nice = find_port()
     if info["wad"] and port:
@@ -3155,16 +3615,197 @@ def launch_doom(custom_dir="", steam_roots=None, opener=None):
     if info["steam_client"]:
         return "missing", "Encontré Steam, pero Doom (1993) no está instalado en ninguna de tus bibliotecas."
     return "missing", "No encontré Doom (1993) instalado en esta PC."
-#§ aplicación
+
+
+# ------------------------------------------------------------- aplicación ---
+# ------------------------------------------------------------- gráficos ---
+GY = sp.Symbol("y")
+GCOL = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#17becf", "#e377c2", "#bcbd22"]
+# (nombre, funciones, x mín, x máx, grados, escala 1:1)
+GEJ = [("Seno y coseno", ["sin(x)", "cos(x)"], "-7", "7", False, False),
+       ("Cúbica: raíces y extremos", ["x^3-3x"], "-3", "3", False, False),
+       ("Asíntotas: tan(x) y 1/x", ["tan(x)", "1/x"], "-7", "7", False, False),
+       ("Con parámetros: a·sin(b·x)", ["a*sin(b*x)"], "-7", "7", False, False),
+       ("Campana de Gauss", ["exp(-x^2/2)", "exp(-x^2/8)/2"], "-6", "6", False, False),
+       ("Superficie: sin(x)·cos(y)", ["sin(x)*cos(y)"], "-6", "6", False, False),
+       ("Paraboloide: x²+y²", ["x^2+y^2"], "-3", "3", False, False),
+       ("Implícitas: círculo y elipse", ["x^2+y^2=4", "x^2/9+y^2/4=1"], "-4", "4", False, True),
+       ("Curva sobre un mapa de alturas", ["x^2+y^2", "y=x"], "-3", "3", False, True)]
+
+
+def g_rm(a):
+    try:
+        a.remove()
+    except Exception:
+        try:
+            for c in a.collections:
+                c.remove()
+        except Exception:
+            pass
+
+
+class GFn:
+    """Versión rápida (numpy) y, de reserva, una lenta con mpmath para funciones que numpy no tiene (gamma, zeta…)."""
+
+    def __init__(self, fast, slow):
+        self.fast, self.slow = fast, slow
+
+    def __call__(self, *a):
+        return self.fast(*a)
+
+
+def g_eval(f, arrs, pars=()):
+    """Evalúa una función lambdificada sobre arreglos → floats (NaN donde no es real o no existe)."""
+    arrs = [np.asarray(a, dtype=float) for a in arrs]
+    shape = np.broadcast(*arrs).shape
+    y = None
+    with np.errstate(all="ignore"):
+        for conv in (complex, float):
+            try:
+                y = np.asarray(f(*[a.astype(conv) for a in arrs], *pars), dtype=complex)
+                break
+            except Exception:
+                y = None
+        if y is None:
+            if int(np.prod(shape)) > 6000:
+                return np.full(shape, np.nan)
+            slow = getattr(f, "slow", f)
+
+            def un(*a):
+                try:
+                    return complex(slow(*a, *pars))
+                except Exception:
+                    return complex("nan")
+            y = np.vectorize(un, otypes=[complex])(*arrs)
+        y = np.broadcast_to(y, shape)
+        out = np.where(np.abs(y.imag) <= 1e-9 * (1.0 + np.abs(y.real)), y.real, np.nan).astype(float)
+    out[~np.isfinite(out)] = np.nan
+    out[np.abs(out) > 1e12] = np.nan
+    return out
+
+
+def g_break(y, ylim):
+    """Corta la línea en las asíntotas verticales (saltos enormes con cambio de signo)."""
+    y = y.copy()
+    fin = np.isfinite(y)
+    if fin.sum() < 3:
+        return y
+    span = abs(ylim[1] - ylim[0]) if ylim and ylim[1] != ylim[0] else float(np.ptp(y[fin]))
+    with np.errstate(all="ignore"):
+        bad = (np.abs(np.diff(y)) > 1.5 * span) & (np.sign(y[:-1]) != np.sign(y[1:]))
+    y[1:][bad] = np.nan
+    return y
+
+
+def g_fit(arrs, log=False):
+    """Límites verticales razonables para un conjunto de curvas."""
+    v = np.concatenate([a[np.isfinite(a)] for a in arrs]) if arrs else np.array([])
+    if log:
+        v = v[v > 0]
+    if v.size == 0:
+        return (0.1, 10.0) if log else (-10.0, 10.0)
+    lo, hi = np.percentile(v, [1, 99])
+    if log:
+        lo, hi = np.log10(lo), np.log10(hi)
+        pad = (hi - lo) * 0.15 or 1.0
+        return 10 ** (lo - pad), 10 ** (hi + pad)
+    pad = (hi - lo) * 0.15 or max(1.0, abs(hi) * 0.1)
+    return float(lo - pad), float(hi + pad)
+
+
+def g_roots(f, xs, y, lim=30):
+    """Ceros de f en la grilla xs (cambios de signo refinados por bisección; descarta asíntotas)."""
+    fin = np.isfinite(y)
+    if not fin.any():
+        return []
+    s = np.sign(y)
+    out = [xs[i] for i in np.where(fin & (y == 0))[0][:lim]]
+    idx = np.where(fin[:-1] & fin[1:] & (s[:-1] * s[1:] < 0))[0]
+    scale = 1.0 + float(np.nanmedian(np.abs(y[fin])))
+    for i in idx[:lim]:
+        a, b, fa = xs[i], xs[i + 1], y[i]
+        for _ in range(60):
+            m = 0.5 * (a + b)
+            fm = f(np.array([m]))[0]
+            if not np.isfinite(fm):
+                break
+            if fa * fm <= 0:
+                b = m
+            else:
+                a, fa = m, fm
+        r = 0.5 * (a + b)
+        fr = f(np.array([r]))[0]
+        if np.isfinite(fr) and abs(fr) <= 1e-6 * scale:
+            out.append(r)
+    return sorted(set(round(float(v), 12) + 0.0 for v in out))
+
+
+def g_extrema(f, xs, y, lim=30):
+    """Máximos y mínimos locales → [(x, y, 'máx'|'mín')]."""
+    d = np.diff(y)
+    ok = np.isfinite(d)
+    out, gr = [], 0.6180339887498949
+    for i in (np.where(ok[:-1] & ok[1:] & (d[:-1] * d[1:] < 0))[0] + 1)[:lim]:
+        a, b, mx = xs[i - 1], xs[i + 1], d[i - 1] > 0
+        for _ in range(60):
+            c, e = b - gr * (b - a), a + gr * (b - a)
+            fc, fe = f(np.array([c]))[0], f(np.array([e]))[0]
+            if not (np.isfinite(fc) and np.isfinite(fe)):
+                break
+            if (fc > fe) == mx:
+                b = e
+            else:
+                a = c
+        xm = 0.5 * (a + b)
+        ym = f(np.array([xm]))[0]
+        if np.isfinite(ym) and abs(ym - 0.5 * (y[i - 1] + y[i + 1])) > 1e-9 * (1 + abs(ym)):
+            out.append((float(xm), float(ym), "máx" if mx else "mín"))
+    return out
+
+
+def g_parse(txt, evalf):
+    """Texto → dict(kind='fx'|'surf'|'imp', expr). Acepta y=…, z=…, f(x)=… e implícitas F(x,y)=G(x,y)."""
+    t, lhs = txt.strip(), None
+    if t.count("=") == 1 and not re.search(r"[<>!=]=|=[=<>]", t):
+        l, r = (s.strip() for s in t.split("="))
+        if re.fullmatch(r"(y|z|f\d*\(\s*[xy]?\s*(,\s*y)?\s*\))", l):
+            lhs, t = l, r
+        else:
+            e = evalf(l) - evalf(r)
+            if not isinstance(e, sp.Expr):
+                raise ValueError("no es una ecuación")
+            return dict(kind="imp", expr=e)
+    e = evalf(t)
+    if not isinstance(e, sp.Expr):
+        raise ValueError("no es una función de x")
+    ys = GY in e.free_symbols
+    if lhs == "y" and ys:
+        return dict(kind="imp", expr=GY - e)
+    return dict(kind="surf" if ys else "fx", expr=e)
+
+
+def g_prepare(it):
+    ex = it["expr"]
+    it["syms"] = sorted(ex.free_symbols - {X, GY}, key=str)
+    vs = (X, GY) if it["kind"] in ("surf", "imp") else (X,)
+    args = vs + tuple(it["syms"])
+    it["fn"] = GFn(sp.lambdify(args, ex, "numpy"), sp.lambdify(args, ex, "mpmath"))
+    return it
+
+
+
+
 def load_val(s):
     try:
         return sp.sympify(s) if s is not None else sp.Integer(0)
     except Exception:
         return sp.Integer(0)
+
+
 class Calc:
     def __init__(self, root):
         self.root = root
-        root.title(APP_NAME)
+        root.title("Calculadora CW")
         self.set = load_settings()
         data = load_json(DATA_FILE) or {}
         self.funcs = data.get("funcs", {})
@@ -3201,6 +3842,7 @@ class Calc:
         self.v = {k: tk.StringVar() for k in ("theme", "style", "deco", "kfont", "dfont", "auto", "cols", "pos", "out_fmt", "decsep", "thou", "res_digits", "res_mode")}
         self.sync_vars()
         self.build_menus()
+
         self.disp = tk.Frame(root)
         self.disp.pack(fill="x", padx=10, pady=(10, 4))
         self.cv = tk.Canvas(self.disp, height=150, highlightthickness=0)
@@ -3251,15 +3893,20 @@ class Calc:
             root.after(500, self.toggle_info)
         root.focus_force()
         self.blink()
+
+    # ------------------------------------------------------------ ajustes
     def themes(self):
         t = dict(THEMES)
         if self.set.get("konami"):
             t.update(SECRET)
         return t
+
     def eff(self, k):
+        """Valor efectivo: lo que sugiere el tema activo (si no lo cambiaste vos) o tu propia elección."""
         if k in SUG and k in self.th and k not in self.set["ovx"]:
             return self.th[k]
         return self.set[k]
+
     def save(self):
         if self.nosave:
             return
@@ -3268,6 +3915,7 @@ class Calc:
                 json.dump(self.set, f, ensure_ascii=False, indent=1)
         except Exception:
             pass
+
     def save_data(self):
         if self.nosave:
             return
@@ -3278,11 +3926,13 @@ class Calc:
                            "mem": {k: str(v) for k, v in self.mem.items()}}, f, ensure_ascii=False)
         except Exception:
             pass
+
     def sync_vars(self):
         for k in ("theme", "auto", "cols", "pos", "out_fmt", "decsep", "thou", "res_digits", "res_mode"):
             self.v[k].set(str(self.set[k]))
         for k in SUG:
             self.v[k].set(str(self.eff(k)))
+
     def fonts_available(self):
         fams = {f.lower(): f for f in tkfont.families()}
         out = {}
@@ -3296,6 +3946,7 @@ class Calc:
                     out[name] = fams[c.lower()]
                     break
         return out
+
     def resolve_fonts(self):
         av = self.fonts_available()
         kf, df = av.get(self.eff("kfont")), av.get(self.eff("dfont"))
@@ -3305,6 +3956,7 @@ class Calc:
         self.kfc.clear()
         if hasattr(self, "view"):
             self.view.fonts.clear()
+
     def build_menus(self):
         root = self.root
         menu = tk.Menu(root)
@@ -3381,11 +4033,13 @@ class Calc:
         menu.add_cascade(label="Constantes", menu=cm)
         menu.add_command(label="Ayuda (F1)", command=self.show_help)
         root.config(menu=menu)
+
     def opt(self, key, val):
         self.set[key] = val
         if key in SUG and key in self.th and key not in self.set["ovx"]:
-            self.set["ovx"] = self.set["ovx"] + [key]
+            self.set["ovx"] = self.set["ovx"] + [key]      # tu elección le gana al tema mientras esté activo
         self.after_change(key)
+
     def after_change(self, key=None):
         if key in SUG:
             self.resolve_fonts()
@@ -3394,6 +4048,7 @@ class Calc:
         self.redraw_keys()
         self.draw()
         self.save()
+
     def layout_opt(self, auto=None, cols=None, pos=None):
         if auto is not None:
             self.set["auto"] = auto
@@ -3404,7 +4059,9 @@ class Calc:
         self.sync_vars()
         self.relayout()
         self.save()
+
     def cfg(self, key, val):
+        """Cambio desde la ventana de Configuración (con retardo para no redibujar a cada paso)."""
         self.set[key] = val
         if key == "opacity":
             self.root.attributes("-alpha", val / 100.0)
@@ -3417,6 +4074,7 @@ class Calc:
         if self._pend:
             self.root.after_cancel(self._pend)
         self._pend = self.root.after(120, self._apply_cfg)
+
     def _apply_cfg(self):
         self._pend = None
         self.sync_vars()
@@ -3429,9 +4087,11 @@ class Calc:
         self.relayout()
         self.draw()
         self.save()
+
+    # ------------------------------------------------------ tema y ventanas
     def apply_theme(self, name, explicit=False):
         if explicit:
-            self.set["ovx"] = []
+            self.set["ovx"] = []                      # al elegir un tema vuelven sus sugerencias
         th = self.themes()[name]
         self.th, self.set["theme"] = th, name
         self.resolve_fonts()
@@ -3451,9 +4111,11 @@ class Calc:
             if extra:
                 extra()
         self.save()
+
     def wins(self):
         self.skins = [(w, e) for w, e in self.skins if w.winfo_exists()]
         return self.skins
+
     def style_ttk(self):
         t, s = self.th, self.style
         s.theme_use("clam")
@@ -3472,8 +4134,10 @@ class Calc:
         s.configure("TPanedwindow", background=t["bg"])
         for k, v in (("background", t["disp"]), ("foreground", t["fg"]), ("selectBackground", t["op"]), ("selectForeground", t["opfg"])):
             self.root.option_add(f"*TCombobox*Listbox.{k}", v)
+
     def recolor(self, w):
         t = self.th
+
         def walk(x, keep):
             keep = keep or getattr(x, "_keep", False)
             if not keep:
@@ -3501,6 +4165,7 @@ class Calc:
             for c in x.winfo_children():
                 walk(c, keep)
         walk(w, False)
+
     def win(self, title, geom, extra=None):
         w = tk.Toplevel(self.root)
         w.title(title)
@@ -3509,8 +4174,11 @@ class Calc:
         w.bind("<Destroy>", lambda e: e.widget is w and self.root.after(60, self.root.focus_force), add="+")
         self.skins.append((w, extra))
         return w
+
     def finish(self, w):
         self.recolor(w)
+
+    # ----------------------------------------------------------- pantalla
     def display_deco(self, W):
         d = self.eff("deco")
         if d == "Ninguna" or not HAVE_PIL:
@@ -3520,6 +4188,7 @@ class Calc:
         if key not in self.art:
             self.art[key] = deco_art(d, th["fn"] if th["fn"] != th["disp"] else th["num"], th["ear"], th["mute"])
         self.cv.create_image(W - 12, 0, image=self.art[key], anchor="ne", tags="deco")
+
     def blink(self):
         if self.set["cursor_blink"]:
             self.cur_on = not self.cur_on
@@ -3527,12 +4196,14 @@ class Calc:
             self.cur_on = True
         self.cv.itemconfigure("cur", state="normal" if self.cur_on else "hidden")
         self.root.after(max(150, int(self.set["cursor_ms"])), self.blink)
+
     def toast(self, text):
-        def show():
+        def show():                      # con retardo: draw() hace delete("all") justo después
             self.cv.delete("toast")
             self.cv.create_text(self.cv.winfo_width() / 2, 22, text=text, fill=self.th["shift"], tags="toast", font=("Helvetica", 12, "bold"))
             self.root.after(2800, lambda: self.cv.delete("toast"))
         self.root.after(30, show)
+
     def draw(self):
         W, H = max(self.cv.winfo_width(), 300), int(self.cv.cget("height"))
         self.view.render(self.th, W, H)
@@ -3543,11 +4214,15 @@ class Calc:
         for i, c in enumerate(self.cells):
             if c[0][2] in ("SHIFT", "DEG"):
                 self.draw_key(i)
+
     def sep(self, l):
         return re.sub(r"(?<=\d)\.(?=\d)", "{,}", l) if self.set["decsep"] == "," else l
+
     def fl(self, v, d):
         return fmt_value(v, self.set["out_fmt"], d, "", self.set["decsep"], self.set["thou"] == "Espacio")
+
     def big_fmt(self, r, d, m):
+        """Números fuera del rango de float o gigantes."""
         if m is not None and math.isfinite(m) and abs(m) < 1e5 and r.is_real:
             try:
                 s = dec_formats(r, d)["sci"]
@@ -3562,7 +4237,9 @@ class Calc:
         else:
             self.big_msg = "Número demasiado grande para calcularlo: se muestra la expresión exacta"
         return compact(self.sep(ltx(r)), True), compact(str(r)).replace("**", "^")
+
     def fmt(self, r, dec, cplus=False):
+        """(latex, texto plano) del resultado según la configuración."""
         self.big_msg = ""
         d, of = int(self.set["res_digits"]), self.set["out_fmt"]
         if isinstance(r, str):
@@ -3585,6 +4262,7 @@ class Calc:
             return g.replace(" ", "\\,"), g
         plain = sp.pretty(r) if isinstance(r, sp.MatrixBase) else str(r)
         return self.sep(ltx(r) + (" + C" if cplus else "")), plain
+
     def cur_result(self):
         if self.err:
             return None
@@ -3599,6 +4277,7 @@ class Calc:
         if self.last is not None and self.fresh:
             return self.fmt(self.last, self.dec, self.cplus)
         return None
+
     def draw_result(self):
         t, f, st = self.th, self.rfig, self.set
         self.big_msg = ""
@@ -3624,6 +4303,7 @@ class Calc:
         if self.big_msg and not self.err:
             f.text(x, 0.08, self.big_msg, fontsize=8, color=t["shift"], ha=ha, va="center")
         self.rcv.draw_idle()
+
     def on_cv_click(self, e):
         x, best = e.x - self.view.off, None
         for row_, i, px_, py, a, d in self.view.plist:
@@ -3635,12 +4315,16 @@ class Calc:
             self.ed.row, self.ed.i = best[1], best[2]
             self.fresh = False
             self.draw()
+
+    # -------------------------------------------------------------- teclado
     def on_kp_conf(self, e):
         if self._after:
             self.root.after_cancel(self._after)
         self._after = self.root.after(50, self.relayout)
+
     def pick_layout(self, W, H):
         return min(CANDS, key=lambda s: layout_score(compute_cells(W, H, *s)[1]))
+
     def relayout(self):
         self._after = None
         W, H = self.kp.winfo_width(), self.kp.winfo_height()
@@ -3658,6 +4342,7 @@ class Calc:
             spec = (self.set["pos"], self.set["cols"])
         self.cells = compute_cells(W, H, *spec)[0]
         self.redraw_keys()
+
     def redraw_keys(self):
         self.kp.delete("all")
         self.kp.configure(bg=self.th["bg"])
@@ -3665,11 +4350,13 @@ class Calc:
             self.art.clear()
         for i in range(len(self.cells)):
             self.draw_key(i, 0)
+
     def kfontobj(self, px):
         key = (self.kfam, px)
         if key not in self.kfc:
             self.kfc[key] = tkfont.Font(family=self.kfam or "Helvetica", size=-px, weight="bold")
         return self.kfc[key]
+
     def ktext(self, t, cx, cy, px, fill, tag, maxw):
         if self.kpix:
             PIX.draw(self.kp, cx, cy, t, px, fill, "c", tag, maxw)
@@ -3680,6 +4367,7 @@ class Calc:
             px -= 1
             f = self.kfontobj(px)
         self.kp.create_text(cx, cy, text=t, font=f, fill=fill, tags=tag)
+
     def draw_key(self, i, state=None):
         cv, st_ = self.kp, self.set
         k, x, y, w, h = self.cells[i]
@@ -3716,11 +4404,13 @@ class Calc:
             self.ktext(lab, cx, oy + bh * 0.64, mpx, tx, tag, maxw)
         else:
             self.ktext(lab, cx, oy + bh * (0.66 if face else 0.52), mpx, tx, tag, maxw)
+
     def hit(self, px, py):
         for i, (k, x, y, w, h) in enumerate(self.cells):
             if x <= px < x + w and y <= py < y + h:
                 return i
         return None
+
     def set_hover(self, i):
         if i != self.hover:
             old, self.hover = self.hover, i
@@ -3728,21 +4418,26 @@ class Calc:
                 if j is not None and j < len(self.cells):
                     self.draw_key(j)
             self.hint.configure(text=self.key_hint(self.cells[i][0]) if i is not None and i < len(self.cells) else HINT0)
+
     def on_move(self, e):
         self.set_hover(self.hit(e.x, e.y))
+
     def on_down(self, e):
         i = self.hit(e.x, e.y)
         if i is None:
             return
         self.down = i
-        if e.state & 1:
+        if e.state & 1:                       # Shift físico + clic = función SHIFT de la tecla
             self.shift = True
         self.draw_key(i)
         self.press(self.cells[i][0])
+
     def on_up(self, e):
         i, self.down = self.down, None
         if i is not None and i < len(self.cells):
             self.draw_key(i)
+
+    # ------------------------------------------------------------- acciones
     def begin(self, first=""):
         self.push_undo()
         if self.fresh:
@@ -3752,11 +4447,13 @@ class Calc:
                 for ch in "Ans":
                     self.ed.put(ch)
         self.err, self.hent, self.hpos = False, None, None
+
     def insert_const(self, key):
         self.begin()
         self.ed.atom(key)
         self.draw()
         self.root.focus_force()
+
     def insert_number(self, x):
         self.begin()
         s = f"{x:.10g}"
@@ -3773,6 +4470,7 @@ class Calc:
                 self.ed.type(ch)
         self.draw()
         self.root.focus_force()
+
     def classify(self, ex):
         n = type(ex).__name__
         if isinstance(ex, TimeoutError):
@@ -3788,6 +4486,7 @@ class Calc:
         if isinstance(ex, ValueError) and str(ex) == "variable":
             return "Variable ERROR: usá A, B, C, D, E, F o M"
         return "Math ERROR"
+
     def equals(self):
         if not self.ed.root.items:
             return
@@ -3803,7 +4502,7 @@ class Calc:
                           and bool(getattr(res, "free_symbols", None)))
             self.last, self.fresh, self.dec, self.err = res, True, False, False
             self.hent = self.hpos = self.draft = None
-            self.ed.end()
+            self.ed.end()                       # cursor al final: ↑ ↓ recorren el historial
             if isinstance(res, sp.Basic):
                 self.ans = res
             l, p = self.fmt(res, False, self.cplus)
@@ -3821,6 +4520,7 @@ class Calc:
                 self.toggle_info()
         except Exception as ex:
             self.err, self.fresh, self.err_msg = True, False, self.classify(ex)
+
     def hist_nav(self, d):
         n = len(self.hist)
         if n == 0:
@@ -3848,18 +4548,21 @@ class Calc:
         self.ed.root = deser(e["root"])
         self.ed.end()
         self.fresh = self.err = False
+
     def clear_hist(self):
         if self.set["confirm"] and not messagebox.askyesno("Borrar historial", "¿Borrar todo el historial?", parent=self.root):
             return
         self.hist, self.hpos, self.hent, self.draft = [], None, None, None
         self.save_data()
         self.toast("Historial borrado")
+
     def press(self, k):
         a = k[3] if (self.shift and k[3]) else k[2]
         if a != "SHIFT":
             self.shift = False
         self.run(a)
         self.draw()
+
     def run(self, a):
         ed = self.ed
         if a == "SHIFT":
@@ -3945,8 +4648,11 @@ class Calc:
             else:
                 for ch in a[2:]:
                     ed.type(ch)
+
+    # ------------------------------------------------ edición y comodidades
     def snap(self):
         return {"r": ser(self.ed.root), "c": cursor_path(self.ed)}
+
     def load_snap(self, sn):
         self.ed.root = deser(sn["r"])
         self.ed.row, self.ed.i = self.ed.root, len(self.ed.root.items)
@@ -3960,26 +4666,31 @@ class Calc:
             self.ed.end()
         self.fresh = self.err = False
         self.hent = self.hpos = None
+
     def push_undo(self):
         sn = self.snap()
         if not self.undo or self.undo[-1] != sn:
             self.undo.append(sn)
             del self.undo[:-200]
         self.redo.clear()
+
     def do_undo(self):
         if self.undo:
             self.redo.append(self.snap())
             self.load_snap(self.undo.pop())
             self.draw()
+
     def do_redo(self):
         if self.redo:
             self.undo.append(self.snap())
             self.load_snap(self.redo.pop())
             self.draw()
+
     def copy_text(self, s, what="Copiado"):
         self.root.clipboard_clear()
         self.root.clipboard_append(s)
         self.toast(f"{what}: {s[:44]}")
+
     def copy_result(self, kind="plain"):
         if self.info_on and self.info_text.tag_ranges("sel"):
             self.copy_text(self.info_text.get("sel.first", "sel.last"), "Copiado")
@@ -3993,9 +4704,11 @@ class Calc:
             self.copy_text(l or p, "LaTeX copiado")
         else:
             self.copy_text(re.sub(r"×10\^(-?\d+)", r"e\1", p))
+
     def copy_expr(self):
         s = row_str(self.ed.root).replace("**", "^")
         self.copy_text(re.sub(r"K_(\w+)", lambda m: CINFO[m.group(1)][1] if m.group(1) in CINFO else m.group(0), s), "Expresión copiada")
+
     def paste(self):
         try:
             t = self.root.clipboard_get()
@@ -4013,15 +4726,18 @@ class Calc:
         for ch in t:
             self.ed.type(ch)
         self.draw()
+
     def popup(self, e):
         try:
             self.ctx.tk_popup(e.x_root, e.y_root)
         finally:
             self.ctx.grab_release()
+
     def on_wheel(self, e, d=None):
         d = d if d is not None else (1 if e.delta > 0 else -1)
         self.hist_nav(-1 if d > 0 else 1)
         self.draw()
+
     def describe(self, a):
         if not a:
             return ""
@@ -4039,11 +4755,13 @@ class Calc:
         if a.startswith("T:"):
             return f"escribe «{a[2:]}»"
         return a
+
     def key_hint(self, k):
         s = f"{k[0]} — {self.describe(k[2])}"
         if k[1] and k[3]:
             s += f"     ·     SHIFT: {k[1]} — {self.describe(k[3])}"
         return s
+
     def update_status(self):
         if self.set["show_status"]:
             if not self.sbar.winfo_ismapped():
@@ -4051,7 +4769,10 @@ class Calc:
             self.modelbl.configure(text=f"{self.set['out_fmt']}  ·  {'DEG' if self.deg else 'RAD'}")
         elif self.sbar.winfo_ismapped():
             self.sbar.pack_forget()
+
+    # ------------------------------------------------ panel de información
     INFO_W = 420
+
     def build_info(self):
         self.info = tk.Frame(self.root)
         self.info_top = tk.Frame(self.info)
@@ -4059,7 +4780,8 @@ class Calc:
         self.info_title = tk.Label(self.info_top, text="Información del resultado", font=("Helvetica", 11, "bold"), anchor="w")
         self.info_title.pack(side="left", padx=8, pady=6)
         self.info_btns = []
-        for txt, cmd in (("✕", lambda: self.toggle_info()), ("⚙", lambda: self.open_settings("Información")), ("2D / 3D", lambda: self.toggle_3d())):
+        for txt, cmd in (("✕", lambda: self.toggle_info()), ("⚙", lambda: self.open_settings("Información")), ("2D / 3D", lambda: self.toggle_3d()),
+                         ("↗ Gráficos", lambda: self.open_graph(self.info_expr()))):
             b = tk.Label(self.info_top, text=txt, cursor="hand2", padx=7, pady=2, font=("Helvetica", 10, "bold"))
             b.pack(side="right", padx=2)
             b.bind("<Button-1>", lambda e, c=cmd: c())
@@ -4077,6 +4799,7 @@ class Calc:
         self.info_on, self._info_key, self.info_job, self._info_res, self._info_plot = False, None, 0, None, None
         self.info_3d, self._grow, self._info_mode_shown = False, 0, "Lateral"
         self.info_q = queue.Queue()
+
     def info_theme(self):
         th = self.th
         for w in (self.info, self.info_top, self.info_mid):
@@ -4090,6 +4813,7 @@ class Calc:
         if self.info_on:
             self.render_info(self._info_res)
             self.render_plot(self._info_plot)
+
     def toggle_info(self):
         self.info_on = not self.info_on
         self.set["info_open"] = self.info_on
@@ -4118,10 +4842,12 @@ class Calc:
                 self.root.geometry(f"{max(460, self.root.winfo_width() - self._grow)}x{self.root.winfo_height()}")
                 self._grow = 0
         self.save()
+
     def reopen_info(self):
         if self.info_on:
             self.toggle_info()
             self.toggle_info()
+
     def info_value(self):
         if self.err:
             return None
@@ -4133,6 +4859,7 @@ class Calc:
         if self.last is not None and self.fresh:
             return self.last
         return None
+
     def refresh_info(self, force=False):
         if not self.info_on:
             return
@@ -4149,6 +4876,7 @@ class Calc:
             self.render_plot(None)
             return
         self.render_info("calc")
+
         def work():
             try:
                 res = analyze(v, self.deg, dict(self.set["info_sections"]), int(self.set["info_digits"]))
@@ -4157,6 +4885,7 @@ class Calc:
             self.info_q.put((job, res))
         threading.Thread(target=work, daemon=True).start()
         self.root.after(60, self.poll_info)
+
     def poll_info(self):
         try:
             while True:
@@ -4170,6 +4899,7 @@ class Calc:
             pass
         if self.info_on:
             self.root.after(80, self.poll_info)
+
     def toggle_section(self, k):
         col = list(self.set["info_collapsed"])
         if k in col:
@@ -4181,10 +4911,12 @@ class Calc:
         self.render_info(self._info_res)
         self.info_text.yview_moveto(y)
         self.save()
+
     def info_toggle_sec(self, k, v):
         self.set["info_sections"][k] = bool(v)
         self.refresh_info(force=True)
         self.save()
+
     def render_info(self, res):
         t, th = self.info_text, self.th
         t.configure(state="normal")
@@ -4217,9 +4949,11 @@ class Calc:
                 t.insert("end", "\n", (bid,))
                 t.tag_configure(bid, elide=closed)
         t.configure(state="disabled")
+
     def toggle_3d(self):
         self.info_3d = not self.info_3d
         self.render_plot(self._info_plot)
+
     def render_plot(self, spec):
         self._info_plot = spec
         for ch in self.info_plot.winfo_children():
@@ -4230,6 +4964,7 @@ class Calc:
         th = self.th
         fig = Figure(figsize=(4.1, 2.6), dpi=100)
         fig.patch.set_facecolor(th["disp"])
+
         def style(ax):
             ax.set_facecolor(th["disp"])
             ax.tick_params(colors=th["fg"], labelcolor=th["fg"], labelsize=7)
@@ -4287,12 +5022,14 @@ class Calc:
         cv = FigureCanvasTkAgg(fig, master=self.info_plot)
         cv.get_tk_widget().pack(fill="both", expand=True)
         self.info_plot.pack(fill="x", before=self.info_mid)
+
     def unlock(self):
         self.set["konami"] = True
         self.build_menus()
         self.apply_theme("CS 1.6", True)
         self.root.bell()
         self.toast("¡Código Konami! Tema CS 1.6 desbloqueado")
+
     def on_key(self, e):
         ks, ch, ctrl = e.keysym, e.char, bool(e.state & 4)
         ed = self.ed
@@ -4306,7 +5043,7 @@ class Calc:
         self.seq = (self.seq + [ks.lower()])[-10:]
         if self.seq == KONAMI:
             self.seq = []
-            ed.back()
+            ed.back()                        # saca la "b" que se escribió
             self.unlock()
             self.draw()
             return
@@ -4345,6 +5082,7 @@ class Calc:
                 self.toast(f"{c} = {sp.N(self.ans, 8) if isinstance(self.ans, sp.Basic) and not self.ans.free_symbols else self.ans}")
             self.draw()
             return
+        # tecla ^ (en teclados con tecla muerta llega como dead_circumflex)
         if ks in ("dead_circumflex", "asciicircum") or ch.startswith("^"):
             if ch == "^" and self.dead:
                 self.dead = False
@@ -4386,17 +5124,20 @@ class Calc:
         else:
             return
         self.draw()
+
     def on_key_up(self, e):
         if e.keysym in ("Shift_L", "Shift_R"):
             self.sdown = False
-            if not self.sused:
+            if not self.sused:               # un toque de Shift sola = SHIFT de la calculadora
                 self.shift = not self.shift
                 self.draw()
+
     def on_close(self):
         self.set["geometry"] = self.root.winfo_geometry()
         self.save()
         self.save_data()
         self.root.destroy()
+
     def format_all(self):
         if not messagebox.askyesno("Formatear configuración",
                                    "Se borra TODO lo guardado: ajustes, tema, historial, variables, funciones personalizadas "
@@ -4429,6 +5170,8 @@ class Calc:
         self.relayout()
         self.nosave = False
         self.toast("Configuración formateada")
+
+    # ---------------------------------------------------------- diálogos
     def open_consts(self):
         w = self.win("Constantes", "780x520")
         top = tk.Frame(w)
@@ -4447,6 +5190,7 @@ class Calc:
         tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         items = {}
+
         def vshow(v):
             if re.fullmatch(r"[-+]?\d[\d.]*([eE][-+]?\d+)?", v):
                 return v
@@ -4454,6 +5198,7 @@ class Calc:
                 return str(sp.N(cval(v), 12))
             except Exception:
                 return "(expresión)"
+
         def fill(_=None):
             q = ent.get().lower().strip()
             tree.delete(*tree.get_children())
@@ -4467,6 +5212,7 @@ class Calc:
                     iid = tree.insert(p, "end", text=f"{k[1]}{('_' + k[2]) if k[2] else ''}",
                                       values=(k[3], vshow(k[4]), k[5]))
                     items[iid] = k[0]
+
         def pick(_=None):
             s = tree.selection()
             if not s:
@@ -4476,6 +5222,7 @@ class Calc:
                 self.insert_const(items[s[0]])
             else:
                 tree.item(s[0], open=not tree.item(s[0], "open"))
+
         def to_tree(_):
             kids = tree.get_children()
             if kids:
@@ -4483,6 +5230,7 @@ class Calc:
                 tree.selection_set(kids[0])
                 tree.focus(kids[0])
             return "break"
+
         def typed(e):
             if e.char and e.char.isprintable() and e.keysym not in ("Return", "space"):
                 ent.focus_set()
@@ -4498,6 +5246,7 @@ class Calc:
         fill()
         self.finish(w)
         ent.focus_set()
+
     def open_hist(self):
         w = self.win("Historial", "780x480")
         top = tk.Frame(w)
@@ -4510,12 +5259,14 @@ class Calc:
         bar = tk.Frame(w)
         bar.pack(fill="x", padx=8, pady=(0, 8))
         data = []
+
         def fill(_=None):
             f = q.get().lower()
             data[:] = [e for e in reversed(self.hist) if f in (e["s"] + " " + e["p"]).lower()]
             lb.delete(0, "end")
             for e in data:
                 lb.insert("end", f"{e['s'].replace('**', '^')}   =   {e['p'].splitlines()[0] if e['p'] else ''}")
+
         def pick(_=None):
             i = lb.curselection()
             if i:
@@ -4526,9 +5277,11 @@ class Calc:
                 self.fresh, self.hent, self.hpos = False, e, None
                 self.draw()
                 w.destroy()
+
         def clear():
             self.clear_hist()
             fill()
+
         def export():
             path = filedialog.asksaveasfilename(parent=w, defaultextension=".txt", filetypes=[("Texto", "*.txt"), ("CSV", "*.csv")], title="Exportar historial")
             if not path:
@@ -4551,6 +5304,7 @@ class Calc:
         fill()
         self.finish(w)
         q.focus_set()
+
     def show_help(self):
         w = self.win("Ayuda", "900x700")
         banner = tk.Label(w, text="", anchor="w", font=("Helvetica", 10, "bold"))
@@ -4564,6 +5318,7 @@ class Calc:
         cnt = tk.Label(bar, text="", anchor="w", width=30)
         nb = ttk.Notebook(w)
         pages, hits, st = [], [], {"i": -1}
+
         def show(i):
             pi, a, b = hits[i]
             tx = pages[pi][1]
@@ -4575,10 +5330,12 @@ class Calc:
             tx.tag_raise("cur")
             tx.see(f"1.0+{a}c")
             cnt.configure(text=f"{i + 1} de {len(hits)}  ·  {pages[pi][0]}")
+
         def go(d):
             if hits:
                 st["i"] = (st["i"] + d) % len(hits)
                 show(st["i"])
+
         def search(*_):
             q = fold(qv.get().strip())
             hits.clear()
@@ -4604,16 +5361,18 @@ class Calc:
                 here = nb.index(nb.select())
                 st["i"] = next((k for k, h in enumerate(hits) if h[0] == here), 0)
                 show(st["i"])
+
         def esc(e):
             if qv.get():
                 qv.set("")
                 return "break"
+
         for txt, d in (("▲", -1), ("▼", 1)):
             tk.Button(bar, text=txt, width=3, command=lambda d=d: go(d)).pack(side="left", padx=1)
         cnt.pack(side="left", padx=6)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
         for title, body in help_tabs():
-            body = body.replace("𝕀", "I")
+            body = body.replace("𝕀", "I")      # Tk 8.6 cuenta los caracteres fuera del BMP como 2 y desfasa los índices
             f = tk.Frame(nb)
             nb.add(f, text=title)
             tx = tk.Text(f, font=("Courier", 10), wrap="word", padx=10, pady=8)
@@ -4635,6 +5394,7 @@ class Calc:
         ent.bind("<Escape>", esc)
         w.bind("<Control-f>", lambda e: (ent.focus_set(), ent.select_range(0, "end"), "break")[-1])
         seq = []
+
         def on_k(e):
             if e.keysym in ("Shift_L", "Shift_R"):
                 return
@@ -4646,7 +5406,9 @@ class Calc:
         w.bind("<Key>", on_k)
         w._konami = on_k
         ent.focus_set()
+
     def start_doom(self, w, banner):
+        """Konami dentro de la ayuda: busca Doom (1993) instalado y lo ejecuta."""
         banner.configure(text="Código Konami detectado… buscando Doom (1993) en tu PC")
         w.update_idletasks()
         status, msg = launch_doom(self.set["doom_dir"])
@@ -4660,6 +5422,7 @@ class Calc:
         banner.configure(text=msg)
         if status == "ok":
             self.root.bell()
+
     def open_vars(self):
         w = self.win("Variables", "560x420")
         tree = ttk.Treeview(w, columns=("exact", "dec"), show="tree headings", selectmode="browse")
@@ -4672,11 +5435,13 @@ class Calc:
         tree.pack(fill="both", expand=True, padx=8, pady=8)
         bar = tk.Frame(w)
         bar.pack(fill="x", padx=8, pady=(0, 8))
+
         def dec(v):
             try:
                 return str(sp.N(v, 10)) if isinstance(v, sp.Basic) and not v.free_symbols else ""
             except Exception:
                 return ""
+
         def refresh():
             if not w.winfo_exists():
                 return
@@ -4688,6 +5453,7 @@ class Calc:
             if sel and tree.exists(sel[0]):
                 tree.selection_set(sel[0])
             w.after(900, refresh)
+
         def edit(_=None):
             s = tree.selection()
             if not s or s[0] == "Ans":
@@ -4700,10 +5466,12 @@ class Calc:
                     self.save_data()
                 except Exception:
                     messagebox.showerror("Variable", "No se pudo interpretar el valor.", parent=w)
+
         def zero():
             if messagebox.askyesno("Variables", "¿Poner todas las variables en 0?", parent=w):
                 self.mem = {v: sp.Integer(0) for v in VARS}
                 self.save_data()
+
         def store_ans():
             s = tree.selection()
             if s and s[0] != "Ans":
@@ -4716,6 +5484,7 @@ class Calc:
         tree.bind("<Double-Button-1>", edit)
         self.finish(w)
         refresh()
+
     def open_funcs(self):
         w = self.win("Funciones personalizadas", "720x470")
         left = tk.Frame(w)
@@ -4733,10 +5502,12 @@ class Calc:
         tk.Label(right, anchor="w", justify="left", wraplength=380,
                  text="Ejemplos:  hip(a,b) = sqrt(a^2+b^2)   ·   rc(R,C) = 1/(2*pi*R*C)   ·   q(x) = x^2 - 4\n"
                       "Después escribí el nombre y «(» en la calculadora. Sirven también en gráficos y en otras funciones.").grid(row=9, column=0, sticky="we")
+
         def fill():
             lb.delete(0, "end")
             for n, d in sorted(self.funcs.items()):
                 lb.insert("end", f"{n}({', '.join(d['p'])}) = {d['e']}")
+
         def sel(_=None):
             i = lb.curselection()
             if i:
@@ -4744,6 +5515,7 @@ class Calc:
                 vname.set(n)
                 vpar.set(", ".join(self.funcs[n]["p"]))
                 vexp.set(self.funcs[n]["e"])
+
         def save_f():
             n, ps = vname.get().strip(), [p.strip() for p in vpar.get().split(",") if p.strip()]
             e = vexp.get().strip()
@@ -4770,6 +5542,7 @@ class Calc:
             self.save_data()
             fill()
             msg.configure(text=f"Guardada: {n}({', '.join(ps)}) = {e}")
+
         def delete_f():
             n = vname.get().strip()
             if n in self.funcs:
@@ -4779,12 +5552,14 @@ class Calc:
                 self.save_data()
                 fill()
                 msg.configure(text=f"Se borró {n}.")
+
         def from_editor():
             try:
                 vexp.set(row_str(self.ed.root).replace("**", "^"))
                 msg.configure(text="Se copió la expresión de la calculadora (usá x o los parámetros que definas).")
             except Exception:
                 pass
+
         def insert_f():
             n = vname.get().strip()
             if n in self.funcs:
@@ -4799,6 +5574,7 @@ class Calc:
         lb.bind("<<ListboxSelect>>", sel)
         fill()
         self.finish(w)
+
     def fmt_calc(self, val, unit):
         mode, sep, th_ = self.set["calc_fmt"], self.set["decsep"], self.set["thou"] == "Espacio"
         if isinstance(val, Plain):
@@ -4807,6 +5583,7 @@ class Calc:
             s = eng(val, unit, 5)
             return s.replace(".", ",") if sep == "," else s
         return fmt_value(val, mode, 7, unit, sep, th_)[1]
+
     def open_calcs(self, name=None):
         w = self.win("Calculadoras", "1020x680")
         paned = ttk.PanedWindow(w, orient="horizontal")
@@ -4832,6 +5609,7 @@ class Calc:
         bar = tk.Frame(right)
         bar.pack(fill="x", padx=10, pady=(0, 8))
         st = {"c": None, "vars": {}, "vals": {}}
+
         def populate(_=None):
             f = q.get().lower().strip()
             tree.delete(*tree.get_children())
@@ -4842,6 +5620,7 @@ class Calc:
                 p = tree.insert("", "end", text=cat, open=True)
                 for i, c in kids:
                     tree.insert(p, "end", iid=f"c{i}", text=c["name"])
+
         def compute(*_):
             c = st["c"]
             if not c:
@@ -4865,6 +5644,7 @@ class Calc:
             except Exception as ex:
                 res.insert("end", f"⚠ {ex}", "err")
             res.configure(state="disabled")
+
         def select(_=None):
             s_ = tree.selection()
             if not s_ or not s_[0].startswith("c"):
@@ -4892,20 +5672,24 @@ class Calc:
             self.recolor(form)
             st["c"] = c
             compute()
+
         def reset():
             c = st["c"]
             if c:
                 self.calc_state.pop(c["name"], None)
                 for k, label, d, unit, kind in c["fields"]:
                     st["vars"][k].set(d)
+
         def dbl(e):
             ln = int(float(res.index(f"@{e.x},{e.y}").split(".")[0]))
             if ln in st["vals"]:
                 self.insert_number(st["vals"][ln])
                 self.toast("Valor insertado en la calculadora")
+
         def copy():
             w.clipboard_clear()
             w.clipboard_append(res.get("1.0", "end").strip())
+
         def set_fmt(_=None):
             self.set["calc_fmt"] = fv.get()
             self.save()
@@ -4928,16 +5712,19 @@ class Calc:
         tree.selection_set(f"c{target}")
         tree.see(f"c{target}")
         select()
+
     def open_settings(self, tab=None):
         w = self.win("Configuración", "600x560")
         nb = ttk.Notebook(w)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
+
         def tab(title):
             f = tk.Frame(nb)
             nb.add(f, text=title)
             f.columnconfigure(1, weight=1)
             f._r = 0
             return f
+
         def add(f, key, label, kind, opts=None, lo=0, hi=0):
             r_ = f._r
             f._r += 1
@@ -5004,103 +5791,588 @@ class Calc:
             for i_ in range(nb.index("end")):
                 if nb.tab(i_, "text") == tab:
                     nb.select(i_)
-    def open_graph(self):
-        w = self.win("Gráficos", "860x680")
-        top = tk.Frame(w)
-        top.pack(fill="x", padx=8, pady=6)
-        ents, xr = [], []
+
+    def info_expr(self):
+        v = self.info_value()
+        return str(v) if isinstance(v, sp.Basic) and v.free_symbols else None
+
+    def graph_seed(self):
+        s = self.info_expr()
+        if s:
+            return s
         try:
-            first = row_str(self.ed.root) if "x" in row_str(self.ed.root) else "x**2"
+            t = row_str(self.ed.root)
+            return t if "x" in t else "x^2"
         except Exception:
-            first = "x**2"
-        for i, d in enumerate([first, "", ""]):
-            tk.Label(top, text=f"f{i + 1}(x)=").grid(row=i, column=0, sticky="e")
-            e = tk.Entry(top, width=44)
-            e.insert(0, d)
-            e.grid(row=i, column=1, padx=4, pady=1)
-            ents.append(e)
-        for j, (lab, d) in enumerate([("x min", "-10"), ("x max", "10")]):
-            tk.Label(top, text=lab).grid(row=j, column=2, padx=(10, 2))
-            e = tk.Entry(top, width=7)
-            e.insert(0, d)
-            e.grid(row=j, column=3)
-            xr.append(e)
-        vd, vi = tk.BooleanVar(), tk.BooleanVar()
-        for j, (txt, v) in enumerate([("f1'(x)", vd), ("∫f1 dx (C=0)", vi)]):
-            tk.Checkbutton(top, text=txt, variable=v, command=lambda: plot()).grid(row=j, column=4, padx=6, sticky="w")
-        tk.Button(top, text="Graficar", command=lambda: plot()).grid(row=2, column=3, columnspan=2, pady=2)
+            return "x^2"
+
+    def open_graph(self, expr=None):
+        g = getattr(self, "_gw", None)
+        if g and g["w"].winfo_exists():
+            g["w"].deiconify()
+            g["w"].lift()
+            if expr:
+                g["set"](expr)
+            return
+        import matplotlib.colors as mcolors
+        from matplotlib.lines import Line2D
+        w = self.win("Gráficos", "1120x820")
+        w.columnconfigure(0, weight=1)
+        w.rowconfigure(4, weight=1)
+        ST = dict(items=[], pv={}, psl={}, ax=None, cax=None, art=[], job=None, pjob=None, quiet=False, yauto=True, is3d=False,
+                  surf=False, dcache={}, err=[], pan=None, ys=[], lastlim=None, home=("-10", "10"), was_surf=False)
+        self._gw = dict(w=w)
+        vxa, vxb, vya, vyb = (tk.StringVar(value=v) for v in ("-10", "10", "", ""))
+        vdeg, vbase, vpr = tk.BooleanVar(value=bool(self.deg)), tk.StringVar(value="f1"), tk.StringVar(value="10")
+        O = {k: tk.BooleanVar(value=d) for k, d in (("grid", True), ("equal", False), ("logy", False), ("roots", True), ("ext", False),
+                                                    ("inter", False), ("d3", False), ("d1", False), ("d2", False), ("int", False))}
+        rows = []
+        rows_fr = tk.Frame(w)
+        rows_fr.grid(row=0, column=0, sticky="we", padx=8, pady=(8, 2))
+        rows_fr.columnconfigure(3, weight=1)
+        opt1, opt2, pfr = tk.Frame(w), tk.Frame(w), tk.Frame(w)
+        opt1.grid(row=1, column=0, sticky="we", padx=8, pady=2)
+        opt2.grid(row=2, column=0, sticky="we", padx=8, pady=2)
+        pfr.grid(row=3, column=0, sticky="we", padx=8, pady=2)
+        pfr.grid_remove()
         fig = Figure(figsize=(8, 5), dpi=100)
-        ax = fig.add_subplot(111)
         cv = FigureCanvasTkAgg(fig, master=w)
-        cv.get_tk_widget().pack(fill="both", expand=True)
-        tb = NavigationToolbar2Tk(cv, w)
+        cv.get_tk_widget().grid(row=4, column=0, sticky="nsew", padx=8)
+        tb = NavigationToolbar2Tk(cv, w, pack_toolbar=False)
         tb._keep = True
+        tb.grid(row=5, column=0, sticky="we", padx=8)
+        bot = tk.Frame(w)
+        bot.grid(row=6, column=0, sticky="we", padx=8, pady=(2, 8))
+        bot.columnconfigure(0, weight=1)
+        lbl_cur = tk.Label(bot, anchor="w", text="Rueda: zoom (Shift: solo x · Ctrl: solo y) · arrastrar: mover · doble clic: vista inicial",
+                           font=("Courier", 9))
+        lbl_cur.grid(row=0, column=0, sticky="we")
+        lbl_err = tk.Label(bot, anchor="w", text="", font=("Helvetica", 9, "bold"))
+        lbl_err.grid(row=1, column=0, sticky="we")
+        notes = tk.Text(bot, height=5, font=("Courier", 10), wrap="word", state="disabled")
+        notes.grid(row=2, column=0, sticky="we")
+
+        def num(txt, default):
+            try:
+                v = float(sp.N(evalf(txt)))
+                return v if math.isfinite(v) else default
+            except Exception:
+                return default
+
         def evalf(txt):
-            return parse_expr(pre(txt), local_dict=make_env(self.deg, self.mem, self.ans), transformations=TRANS)
-        def plot(_=None):
-            t = self.th
-            ax.clear()
-            fig.patch.set_facecolor(t["bg"])
+            t = pre(txt)
+            t += ")" * max(0, t.count("(") - t.count(")"))
+            return parse_expr(t, local_dict=make_env(vdeg.get(), self.mem, self.ans), transformations=TRANS)
+
+        def vals(it):
+            return [ST["pv"][str(p)].get() for p in it["syms"]]
+
+        def callf(it):
+            return lambda a: g_eval(it["fn"], (a,), vals(it))
+
+        def set_notes(lines):
+            notes.configure(state="normal")
+            notes.delete("1.0", "end")
+            notes.insert("end", "\n".join(lines) if lines else "Puntos notables: activá Raíces, Extremos o Intersecciones para verlos acá.")
+            notes.configure(state="disabled")
+
+        def sync_entries():
+            ax = ST["ax"]
+            if ax is None or ST["is3d"]:
+                return
+            xa, xb = ax.get_xlim()
+            vxa.set(f"{xa:.6g}")
+            vxb.set(f"{xb:.6g}")
+            if ST["yauto"]:
+                vya.set("")
+                vyb.set("")
+            else:
+                ya, yb = ax.get_ylim()
+                vya.set(f"{ya:.6g}")
+                vyb.set(f"{yb:.6g}")
+
+        # ------------------------------------------------------------ dibujo
+        def style(ax, t):
             ax.set_facecolor(t["disp"])
-            ax.tick_params(colors=t["fg"], labelcolor=t["fg"])
+            ax.tick_params(colors=t["fg"], labelcolor=t["fg"], labelsize=9)
             for s_ in ax.spines.values():
                 s_.set_color(t["mute"])
-            ax.grid(True, color=t["mute"], alpha=0.3)
-            ax.axhline(0, color=t["fg"], lw=0.8)
-            ax.axvline(0, color=t["fg"], lw=0.8)
-            try:
-                a, b = float(sp.N(evalf(xr[0].get()))), float(sp.N(evalf(xr[1].get())))
-            except Exception:
-                cv.draw_idle()
+            ax.grid(O["grid"].get(), color=t["mute"], alpha=0.3)
+
+        def fit_y():
+            ax = ST["ax"]
+            if ax is None or ST["is3d"] or not ST["ys"]:
                 return
-            xs = np.linspace(a, b, 2000)
-            curves, title = [], []
-            for i, e in enumerate(ents):
-                if not e.get().strip():
-                    continue
-                try:
-                    f = evalf(e.get())
-                except Exception:
-                    continue
-                curves.append((f"f{i + 1}", f))
-                if i == 0 and vd.get():
-                    dd = sp.simplify(sp.diff(f, X))
-                    curves.append(("f1'", dd))
-                    title.append("f_1'(x)=" + ltx(dd))
-                if i == 0 and vi.get():
-                    F = sp.integrate(f, X)
-                    if not F.has(sp.Integral):
-                        curves.append(("∫f1", F))
-                        title.append(r"\int f_1\,dx=" + ltx(F) + "+C")
-            allv = []
-            for name, f in curves:
-                try:
-                    y = np.asarray(sp.lambdify(X, f, "numpy")(xs), dtype=complex)
-                    y = np.broadcast_to(np.where(np.abs(y.imag) < 1e-9, y.real, np.nan), xs.shape).copy()
-                    y[np.abs(y) > 1e6] = np.nan
-                    ax.plot(xs, y, label=name, lw=1.8, ls="--" if ("'" in name or "∫" in name) else "-")
-                    allv.append(y[np.isfinite(y)])
-                except Exception:
-                    pass
-            allv = np.concatenate(allv) if allv else np.array([])
-            if allv.size:
-                lo, hi = np.percentile(allv, [1, 99])
-                pad = (hi - lo) * 0.15 or 1
-                ax.set_ylim(lo - pad, hi + pad)
-            ax.set_xlim(a, b)
-            if curves:
-                leg = ax.legend(facecolor=t["disp"], edgecolor=t["mute"])
+            lo, hi = g_fit(ST["ys"], O["logy"].get())
+            ST["quiet"] = True
+            ax.set_ylim(lo, hi)
+            ST["quiet"] = False
+
+        def paint():
+            ST["pjob"] = None
+            ax = ST["ax"]
+            if ax is None or ST["is3d"] or not w.winfo_exists():
+                return
+            for a in ST["art"]:
+                g_rm(a)
+            ST["art"] = []
+            t = self.th
+            xa, xb = ax.get_xlim()
+            ya, yb = ax.get_ylim()
+            ST["lastlim"] = (xa, xb, ya, yb)
+            fxs = [i for i in ST["items"] if i["kind"] == "fx"]
+            surfs = [i for i in ST["items"] if i["kind"] == "surf"]
+            imps = [i for i in ST["items"] if i["kind"] == "imp"]
+            handles, ys, lines = [], [], []
+            cax = ST["cax"]
+            if cax is not None:
+                cax.clear()
+                cax.set_visible(False)
+            if surfs or imps:
+                n = 240
+                XX, YY = np.meshgrid(np.linspace(xa, xb, n), np.linspace(ya, yb, n))
+                for k, it in enumerate(surfs):
+                    Z = g_eval(it["fn"], (XX, YY), vals(it))
+                    if not np.isfinite(Z).any() or np.nanmin(Z) == np.nanmax(Z):
+                        continue
+                    if k == 0:
+                        cs = ax.contourf(XX, YY, Z, levels=24, cmap="viridis", zorder=0)
+                        if cax is not None:
+                            cax.set_visible(True)
+                            cb = fig.colorbar(cs, cax=cax)
+                            cb.ax.tick_params(colors=t["fg"], labelsize=8)
+                            cb.outline.set_edgecolor(t["mute"])
+                    else:
+                        cs = ax.contour(XX, YY, Z, levels=12, colors=[it["color"]], linewidths=1.0, zorder=1)
+                        handles.append((Line2D([], [], color=it["color"]), it))
+                    ST["art"].append(cs)
+                for it in imps:
+                    Z = g_eval(it["fn"], (XX, YY), vals(it))
+                    if np.isfinite(Z).any() and np.nanmin(Z) <= 0 <= np.nanmax(Z):
+                        ST["art"].append(ax.contour(XX, YY, Z, levels=[0], colors=[it["color"]], linewidths=2.2, zorder=3))
+                        handles.append((Line2D([], [], color=it["color"], lw=2.2), it))
+            xs = np.linspace(xa, xb, 3000)
+            for it in fxs:
+                y = g_break(g_eval(it["fn"], (xs,), vals(it)), (ya, yb))
+                it["y"] = y
+                ys.append(y)
+                ln, = ax.plot(xs, y, color=it["color"], lw=1.9, ls=it["ls"], zorder=4)
+                ST["art"].append(ln)
+                handles.append((ln, it))
+            sm = dict(ms=6.5, mec=t["fg"], mew=1.0, zorder=6, ls="none")
+            if O["roots"].get():
+                for it in fxs:
+                    rs = g_roots(callf(it), xs, it["y"])
+                    if rs:
+                        ST["art"] += ax.plot(rs, [0] * len(rs), "o", mfc=it["color"], **sm)
+                        lines.append(f"{it['name']} · raíces: x = " + ", ".join(f"{r:.6g}" for r in rs[:12]) + (" …" if len(rs) > 12 else ""))
+            if O["ext"].get():
+                for it in fxs:
+                    ex = g_extrema(callf(it), xs, it["y"])
+                    if ex:
+                        ST["art"] += ax.plot([e[0] for e in ex], [e[1] for e in ex], "D", mfc=it["color"], **sm)
+                        lines.append(f"{it['name']} · " + "  ".join(f"{e[2]} ({e[0]:.5g}; {e[1]:.5g})" for e in ex[:8]) + (" …" if len(ex) > 8 else ""))
+            if O["inter"].get():
+                for i in range(len(fxs)):
+                    for j in range(i + 1, len(fxs)):
+                        a_, b_ = fxs[i], fxs[j]
+                        fa, fb = callf(a_), callf(b_)
+                        pts = [(r, float(fa(np.array([r]))[0])) for r in g_roots(lambda a: fa(a) - fb(a), xs, a_["y"] - b_["y"], lim=15)]
+                        if pts:
+                            ST["art"] += ax.plot([p[0] for p in pts], [p[1] for p in pts], "s", mfc=t["fg"], **sm)
+                            lines.append(f"{a_['name']} ∩ {b_['name']} · " + "  ".join(f"({p[0]:.5g}; {p[1]:.5g})" for p in pts[:8]))
+            ST["ys"] = ys
+            if handles:
+                leg = ax.legend([h for h, _ in handles], [f"{i['name']} = {i['text'][:30]}" for _, i in handles], loc="upper right",
+                                fontsize=8, facecolor=t["disp"], edgecolor=t["mute"], framealpha=0.85)
                 for tx_ in leg.get_texts():
                     tx_.set_color(t["fg"])
-            tt = "  |  ".join(title)
-            if tt and valid_math(tt):
-                ax.set_title(f"${tt}$", color=t["fg"], fontsize=11)
+            elif ax.get_legend():
+                ax.get_legend().remove()
+            set_notes(lines if (O["roots"].get() or O["ext"].get() or O["inter"].get()) else [])
             cv.draw_idle()
-        for e in ents + xr:
-            e.bind("<Return>", plot)
-        self.skins[-1] = (w, plot)
+
+        def draw3d(ax, t):
+            surfs = [i for i in ST["items"] if i["kind"] == "surf"]
+            xa, xb = num(vxa.get(), -10), num(vxb.get(), 10)
+            ya, yb = (num(vya.get(), xa), num(vyb.get(), xb)) if vya.get().strip() and vyb.get().strip() else (xa, xb)
+            XX, YY = np.meshgrid(np.linspace(xa, xb, 80), np.linspace(ya, yb, 80))
+            Zs = [g_eval(i["fn"], (XX, YY), vals(i)) for i in surfs]
+            lo, hi = g_fit(Zs)
+            for k, (it, Z) in enumerate(zip(surfs, Zs)):
+                Z = np.where((Z >= lo) & (Z <= hi), Z, np.nan)
+                if k == 0:
+                    ax.plot_surface(XX, YY, Z, cmap="viridis", linewidth=0, antialiased=True, alpha=0.95)
+                else:
+                    ax.plot_surface(XX, YY, Z, color=it["color"], linewidth=0, antialiased=True, alpha=0.7)
+            ax.set_zlim(lo, hi)
+            ax.set_facecolor(t["disp"])
+            for a_, nm in ((ax.xaxis, "x"), (ax.yaxis, "y"), (ax.zaxis, "z")):
+                a_.set_pane_color(mcolors.to_rgba(t["disp"], 1.0))
+                a_.label.set_color(t["fg"])
+            ax.set_xlabel("x")
+            ax.set_ylabel("y")
+            ax.set_zlabel("z")
+            ax.tick_params(colors=t["fg"], labelsize=8)
+            cv.draw_idle()
+
+        def redraw(keep=False):
+            if not w.winfo_exists():
+                return
+            t = self.th
+            old = (ST["ax"].get_xlim(), ST["ax"].get_ylim()) if (keep and ST["ax"] is not None and not ST["is3d"]) else None
+            use3d = ST["surf"] and O["d3"].get()
+            ST["is3d"] = use3d
+            ST["quiet"] = True
+            fig.clear()
+            fig.patch.set_facecolor(t["bg"])
+            cv.get_tk_widget().configure(bg=t["bg"])
+            if use3d:
+                ST["ax"], ST["cax"] = fig.add_subplot(111, projection="3d"), None
+                draw3d(ST["ax"], t)
+            else:
+                if ST["surf"]:
+                    gs = fig.add_gridspec(1, 2, width_ratios=[40, 1], wspace=0.05)
+                    ST["ax"], ST["cax"] = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
+                else:
+                    ST["ax"], ST["cax"] = fig.add_subplot(111), None
+                ax = ST["ax"]
+                style(ax, t)
+                if O["logy"].get():
+                    ax.set_yscale("log")
+                if not O["logy"].get():
+                    ax.axhline(0, color=t["fg"], lw=0.8, alpha=0.7)
+                ax.axvline(0, color=t["fg"], lw=0.8, alpha=0.7)
+                if old:
+                    xa, xb, ya, yb = old[0][0], old[0][1], old[1][0], old[1][1]
+                else:
+                    xa, xb = num(vxa.get(), -10), num(vxb.get(), 10)
+                    if not xb > xa:
+                        xa, xb = -10.0, 10.0
+                    if vya.get().strip() and vyb.get().strip():
+                        ya, yb = num(vya.get(), -10), num(vyb.get(), 10)
+                        ST["yauto"] = not (yb > ya)
+                    else:
+                        ST["yauto"] = True
+                        ya, yb = (xa, xb) if ST["surf"] else (-10.0, 10.0)
+                    if not yb > ya:
+                        ya, yb = -10.0, 10.0
+                if O["logy"].get() and ya <= 0:
+                    ya = 1e-3
+                ax.set_xlim(xa, xb)
+                ax.set_ylim(ya, yb)
+                if O["equal"].get():
+                    ax.set_aspect("equal", adjustable="box")
+                first = next((i for i in ST["items"] if i["kind"] == "fx"), None)
+                if first and len(ST["items"]) == 1:
+                    tt = f"y = {ltx(first['expr'])}"
+                    if len(tt) < 90 and valid_math(tt):
+                        ax.set_title(f"${tt}$", color=t["fg"], fontsize=11)
+                ax.callbacks.connect("xlim_changed", on_lim)
+                ax.callbacks.connect("ylim_changed", on_lim)
+                ST["quiet"] = False
+                paint()
+                if ST["yauto"] and ST["ys"]:
+                    fit_y()
+                    paint()
+                sync_entries()
+            ST["quiet"] = False
+            try:
+                tb.update()
+            except Exception:
+                pass
+            lbl_err.configure(text="   ".join(ST["err"]) + ("   (3D: solo se dibujan superficies z = f(x,y))" if use3d and ST["items"] and
+                                                           any(i["kind"] != "surf" for i in ST["items"]) else ""), fg=t["err"])
+
+        def on_lim(_ax=None):
+            if ST["quiet"] or ST["is3d"] or ST["pjob"]:
+                return
+            ST["pjob"] = w.after(35, lim_changed)
+
+        def lim_changed():
+            ST["pjob"] = None
+            ax = ST["ax"]
+            if ST["quiet"] or ax is None or not w.winfo_exists():
+                return
+            xa, xb = ax.get_xlim()
+            ya, yb = ax.get_ylim()
+            last = ST["lastlim"]
+            if last and (abs(ya - last[2]) > 1e-12 * (1 + abs(ya)) or abs(yb - last[3]) > 1e-12 * (1 + abs(yb))):
+                ST["yauto"] = False
+            paint()
+            if ST["yauto"] and ST["ys"]:
+                fit_y()
+                paint()
+            sync_entries()
+
+        # -------------------------------------------------------- construcción
+        def sync_params(names):
+            for n in [n for n in ST["psl"] if n not in names]:
+                ST["psl"].pop(n).destroy()
+                ST["pv"].pop(n, None)
+            R = abs(num(vpr.get(), 10)) or 10.0
+            for n in names:
+                if n in ST["psl"]:
+                    continue
+                ST["pv"][n] = tk.DoubleVar(value=1.0)
+                fr = tk.Frame(pfr)
+                fr.pack(side="left", padx=(0, 10))
+                tk.Label(fr, text=f"{n} =").pack(side="left")
+                tk.Scale(fr, from_=-R, to=R, resolution=0.01, orient="horizontal", length=170, variable=ST["pv"][n],
+                         command=lambda _v: paint_soon()).pack(side="left")
+                ST["psl"][n] = fr
+            if names:
+                if not getattr(pfr, "_hasr", False):
+                    tk.Label(pfr, text="rango ±").pack(side="right")
+                    e = tk.Entry(pfr, textvariable=vpr, width=5)
+                    e.pack(side="right", padx=4)
+                    e.bind("<Return>", lambda ev: range_params())
+                    pfr._hasr = True
+                pfr.grid()
+                self.recolor(pfr)
+            else:
+                pfr.grid_remove()
+
+        def range_params():
+            R = abs(num(vpr.get(), 10)) or 10.0
+            for fr in ST["psl"].values():
+                for c in fr.winfo_children():
+                    if isinstance(c, tk.Scale):
+                        c.configure(from_=-R, to=R)
+
+        def paint_soon():
+            if not ST["pjob"] and not ST["is3d"]:
+                ST["pjob"] = w.after(15, paint)
+            elif ST["is3d"] and not ST["pjob"]:
+                ST["pjob"] = w.after(120, lambda: (ST.__setitem__("pjob", None), redraw(True)))
+
+        def rebuild():
+            ST["job"] = None
+            if not w.winfo_exists():
+                return
+            items, errs = [], []
+            for i, (ven, vt, e, sw) in enumerate(rows):
+                t_ = vt.get().strip()
+                if not t_ or not ven.get():
+                    continue
+                try:
+                    it = g_parse(t_, evalf)
+                    it.update(name=f"f{i + 1}", color=GCOL[i % len(GCOL)], ls="-", text=t_)
+                    items.append(it)
+                except Exception as ex:
+                    errs.append(f"f{i + 1}: {'sintaxis' if isinstance(ex, (SyntaxError, TypeError)) else str(ex)[:50]}")
+            for it in [i for i in items if i["name"] == vbase.get() and i["kind"] == "fx"]:
+                for key, ls, mark, fn_ in (("d1", "--", "′", lambda ex: sp.diff(ex, X)), ("d2", ":", "″", lambda ex: sp.diff(ex, X, 2)),
+                                           ("int", "-.", "∫", lambda ex: sp.integrate(ex, X))):
+                    if not O[key].get():
+                        continue
+                    ck = (str(it["expr"]), key)
+                    if ck not in ST["dcache"]:
+                        ST["dcache"][ck] = tmo(lambda: fn_(it["expr"]), 4.0)
+                    r = ST["dcache"][ck]
+                    if r is None or r.has(sp.Integral):
+                        errs.append(f"{it['name']}: no pude calcular {'la integral' if key == 'int' else 'la derivada'}")
+                        continue
+                    nm = f"∫{it['name']}" if key == "int" else it["name"] + mark
+                    items.append(dict(kind="fx", expr=r, name=nm, color=it["color"], ls=ls, text=str(r).replace("**", "^")))
+            good = []
+            for it in items:
+                try:
+                    good.append(g_prepare(it))
+                except Exception as ex:
+                    errs.append(f"{it['name']}: {str(ex)[:50]}")
+            items = good
+            ST["items"], ST["err"] = items, errs
+            surf = any(i["kind"] == "surf" for i in items)
+            sync_params(sorted({str(s) for i in items for s in i["syms"]}))
+            changed_mode = surf != ST["surf"]
+            ST["surf"] = surf
+            redraw(keep=not changed_mode and ST["ax"] is not None)
+
+        def changed(delay=0.45):
+            if ST["job"]:
+                w.after_cancel(ST["job"])
+            ST["job"] = w.after(int(delay * 1000), rebuild)
+
+        def add_row(text="", on=True):
+            i = len(rows)
+            if i >= 8:
+                return
+            ven, vt = tk.BooleanVar(value=on), tk.StringVar(value=text)
+            sw = tk.Label(rows_fr, width=2, bg=GCOL[i % len(GCOL)])
+            sw._keep = True
+            sw.grid(row=i, column=0, padx=(0, 4), pady=1)
+            tk.Checkbutton(rows_fr, variable=ven, command=lambda: changed(0)).grid(row=i, column=1)
+            tk.Label(rows_fr, text=f"f{i + 1}:", width=3, anchor="e").grid(row=i, column=2)
+            e = tk.Entry(rows_fr, textvariable=vt, font=("Courier", 12))
+            e.grid(row=i, column=3, sticky="we", padx=4)
+            e.bind("<Return>", lambda ev: changed(0))
+            vt.trace_add("write", lambda *_: changed())
+            x_ = tk.Label(rows_fr, text="✕", cursor="hand2", padx=4)
+            x_.grid(row=i, column=4)
+            x_.bind("<Button-1>", lambda ev, v=vt: v.set(""))
+            rows.append((ven, vt, e, sw))
+            self.recolor(rows_fr)
+
+        def set_expr(s):
+            rows[0][1].set(s)
+            rows[0][0].set(True)
+            changed(0)
+
+        def reset_all():
+            vxa.set(ST["home"][0])
+            vxb.set(ST["home"][1])
+            vya.set("")
+            vyb.set("")
+            ST["yauto"] = True
+            redraw(False)
+
+        def apply_range():
+            redraw(False)
+
+        def fit_button():
+            ST["yauto"] = True
+            vya.set("")
+            vyb.set("")
+            if ST["is3d"]:
+                return
+            fit_y()
+            paint()
+            sync_entries()
+
+        def example(ex):
+            nm, fs, xa, xb, dg, eq = ex
+            for i in range(len(rows)):
+                rows[i][1].set("")
+            while len(rows) < len(fs):
+                add_row()
+            for i, f in enumerate(fs):
+                rows[i][1].set(f)
+                rows[i][0].set(True)
+            vxa.set(xa)
+            vxb.set(xb)
+            ST["home"] = (xa, xb)
+            vya.set("")
+            vyb.set("")
+            vdeg.set(dg)
+            O["equal"].set(eq)
+            for k in ("d1", "d2", "int", "d3"):
+                O[k].set(False)
+            for v in ST["pv"].values():
+                v.set(1.0)
+            ST["yauto"] = True
+            if ST["job"]:
+                w.after_cancel(ST["job"])
+            rebuild()
+            redraw(False)
+
+        def popup_examples():
+            t = self.th
+            m = tk.Menu(w, tearoff=0, bg=t["disp"], fg=t["fg"], activebackground=t["op"], activeforeground=t["opfg"])
+            for ex in GEJ:
+                m.add_command(label=ex[0], command=lambda ex=ex: example(ex))
+            m.tk_popup(btn_ex.winfo_rootx(), btn_ex.winfo_rooty() + btn_ex.winfo_height())
+
+        # --------------------------------------------------------- controles
+        for lab, va in (("x:", (vxa, vxb)), ("y:", (vya, vyb))):
+            tk.Label(opt1, text=lab).pack(side="left", padx=(6, 2))
+            for v in va:
+                e = tk.Entry(opt1, textvariable=v, width=8)
+                e.pack(side="left", padx=1)
+                e.bind("<Return>", lambda ev: apply_range())
+        tk.Label(opt1, text="(y vacío = automático)").pack(side="left", padx=4)
+        for txt, cmd in (("Graficar", lambda: (changed(0), apply_range())), ("Ajustar Y", fit_button), ("Vista inicial", reset_all),
+                         ("+ función", add_row)):
+            tk.Button(opt1, text=txt, command=cmd).pack(side="left", padx=3)
+        btn_ex = tk.Button(opt1, text="Ejemplos ▾", command=popup_examples)
+        btn_ex.pack(side="left", padx=3)
+        vis = lambda: redraw(True)
+        for txt, key, cmd in (("Cuadrícula", "grid", vis), ("1:1", "equal", vis), ("Log Y", "logy", lambda: (fit_button(), redraw(False))),
+                              ("Raíces", "roots", vis), ("Extremos", "ext", vis), ("Intersecciones", "inter", vis),
+                              ("3D", "d3", lambda: redraw(True))):
+            tk.Checkbutton(opt2, text=txt, variable=O[key], command=cmd).pack(side="left", padx=3)
+        tk.Checkbutton(opt2, text="Grados", variable=vdeg, command=lambda: changed(0)).pack(side="left", padx=3)
+        tk.Label(opt2, text="  Derivar / integrar:").pack(side="left")
+        cb = ttk.Combobox(opt2, textvariable=vbase, values=[f"f{i}" for i in range(1, 9)], state="readonly", width=4)
+        cb.pack(side="left", padx=3)
+        cb.bind("<<ComboboxSelected>>", lambda e: changed(0))
+        for txt, key in (("f′", "d1"), ("f″", "d2"), ("∫f", "int")):
+            tk.Checkbutton(opt2, text=txt, variable=O[key], command=lambda: changed(0)).pack(side="left", padx=2)
+
+        # --------------------------------------------------------- interacción
+        def on_move(ev):
+            ax = ST["ax"]
+            if ax is None or ST["is3d"] or ev.inaxes is not ax or ev.xdata is None:
+                return
+            x, y = ev.xdata, ev.ydata
+            parts = [f"x = {x:.5g}", f"y = {y:.5g}"]
+            for it in ST["items"][:5]:
+                if it["kind"] == "fx":
+                    v = g_eval(it["fn"], (np.array([x]),), vals(it))[0]
+                    parts.append(f"{it['name']} = {v:.5g}" if np.isfinite(v) else f"{it['name']} = —")
+                elif it["kind"] == "surf":
+                    v = g_eval(it["fn"], (np.array([x]), np.array([y])), vals(it))[0]
+                    parts.append(f"{it['name']}(x,y) = {v:.5g}" if np.isfinite(v) else f"{it['name']}(x,y) = —")
+            lbl_cur.configure(text="   ".join(parts))
+
+        def on_scroll(ev):
+            ax = ST["ax"]
+            if ax is None or ST["is3d"] or ev.inaxes is not ax or ev.xdata is None:
+                return
+            f = 0.8 if ev.button == "up" else 1.25
+            k = ev.key or ""
+            xa, xb = ax.get_xlim()
+            ya, yb = ax.get_ylim()
+            if "control" not in k and "ctrl" not in k:
+                ax.set_xlim(ev.xdata + (xa - ev.xdata) * f, ev.xdata + (xb - ev.xdata) * f)
+            if "shift" not in k:
+                if O["logy"].get() and ev.ydata > 0 and ya > 0:
+                    c = math.log10(ev.ydata)
+                    ax.set_ylim(10 ** (c + (math.log10(ya) - c) * f), 10 ** (c + (math.log10(yb) - c) * f))
+                elif not O["logy"].get():
+                    ax.set_ylim(ev.ydata + (ya - ev.ydata) * f, ev.ydata + (yb - ev.ydata) * f)
+
+        def on_press(ev):
+            ax = ST["ax"]
+            if ax is None or ST["is3d"] or ev.inaxes is not ax:
+                return
+            if ev.dblclick:
+                reset_all()
+            elif ev.button == 1 and not any(m in str(getattr(tb, "mode", "")).lower() for m in ("zoom", "pan")):
+                ST["pan"] = (ev.x, ev.y, ax.get_xlim(), ax.get_ylim())
+
+        def on_drag(ev):
+            p, ax = ST["pan"], ST["ax"]
+            if not p or ax is None or ev.x is None:
+                return
+            x0, y0, (xa, xb), (ya, yb) = p
+            bb = ax.bbox
+            dx = (ev.x - x0) / bb.width * (xb - xa)
+            ax.set_xlim(xa - dx, xb - dx)
+            if O["logy"].get():
+                dy = (ev.y - y0) / bb.height * (math.log10(yb) - math.log10(ya))
+                ax.set_ylim(10 ** (math.log10(ya) - dy), 10 ** (math.log10(yb) - dy))
+            else:
+                dy = (ev.y - y0) / bb.height * (yb - ya)
+                ax.set_ylim(ya - dy, yb - dy)
+
+        cv.mpl_connect("motion_notify_event", lambda ev: (on_drag(ev), on_move(ev)))
+        cv.mpl_connect("scroll_event", on_scroll)
+        cv.mpl_connect("button_press_event", on_press)
+        cv.mpl_connect("button_release_event", lambda ev: ST.__setitem__("pan", None))
+
+        seed = expr or self.graph_seed()
+        add_row(seed)
+        add_row()
+        add_row()
+        set_notes([])
         self.finish(w)
-        plot()
+        lbl_cur.configure(fg=self.th["mute"])
+        self._gw.update(set=set_expr, st=ST, redraw=redraw, rebuild=rebuild, rows=rows, opts=O, fig=fig, example=example, paint=paint, tb=tb)
+        self.skins[-1] = (w, lambda: redraw(True))
+        rebuild()
+
+
 if __name__ == "__main__":
     r = tk.Tk()
     Calc(r)
