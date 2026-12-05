@@ -185,6 +185,40 @@ def _asegurar_librerias():
 
 _asegurar_librerias()
 
+
+
+def configurar_icono(root):
+    import urllib.request
+
+    carpeta = os.path.join(
+        os.environ.get("APPDATA", os.path.expanduser("~")),
+        "Arithmos"
+    )
+    os.makedirs(carpeta, exist_ok=True)
+
+    icono = os.path.join(carpeta, "arithmos.ico")
+
+    if not os.path.isfile(icono):
+        url = "https://raw.githubusercontent.com/choclomanteca/Arithmos/main/arithmos.ico"
+
+        try:
+            temporal = icono + ".tmp"
+            urllib.request.urlretrieve(url, temporal)
+            os.replace(temporal, icono)
+        except Exception:
+            try:
+                if os.path.exists(temporal):
+                    os.remove(temporal)
+            except Exception:
+                pass
+            return
+
+    try:
+        root.iconbitmap(default=icono)
+    except Exception:
+        pass
+
+
 import sympy as sp
 from sympy.parsing.sympy_parser import (parse_expr, standard_transformations,
                                         implicit_multiplication, convert_xor)
@@ -7325,5 +7359,6 @@ if __name__ == "__main__":
         except Exception:
             pass
     r = tk.Tk()
+    configurar_icono(r)
     Calc(r)
     r.mainloop()
