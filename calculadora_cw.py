@@ -209,6 +209,421 @@ TRANS = standard_transformations + (implicit_multiplication, convert_xor)
 X = sp.Symbol("x")
 VARS = ["A", "B", "C", "D", "E", "F", "M"]
 
+# ------------------------------------------------ v7: variables con nombre, colores, bases ---
+UVARS = set()
+UV_RESERVADOS = {"Ans", "ANSV", "pi", "oo", "inf", "infty", "Abs", "Eq", "sigma", "prodf"}
+
+
+def valid_uvar(n):
+    """Nombre válido para una variable propia: letras y números, mínimo 2 caracteres (R1, fc, vout…)."""
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,15}", n)) and n not in FUNCS and n not in NODEDEF \
+        and n not in CUSTOM and n not in UV_RESERVADOS
+
+
+BAND_HEX = {"Negro": "#151515", "Marrón": "#8B4513", "Rojo": "#E02020", "Naranja": "#FF8C00", "Amarillo": "#FFD400",
+            "Verde": "#2E9E4F", "Azul": "#1E50C8", "Violeta": "#8A2BE2", "Gris": "#8A8A8A", "Blanco": "#FFFFFF",
+            "Oro": "#D4AF37", "Plata": "#C0C0C0"}
+
+
+class Swatches(list):
+    """Lista de nombres de colores de banda: se muestra con cuadraditos en las calculadoras."""
+
+    def __str__(self):
+        return " - ".join(self)
+
+
+B_DIG = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def base_parse(s, b):
+    """Texto en base b (2 a 62, con signo y parte fraccionaria) → Fraction exacta."""
+    if not 2 <= b <= 62:
+        raise ValueError("La base tiene que estar entre 2 y 62.")
+    s = s.strip().replace(" ", "").replace("_", "").replace(",", ".")
+    neg = s.startswith("-")
+    s = s.lstrip("+-")
+    if s[:2].lower() in ("0x", "0b", "0o") and b == {"x": 16, "b": 2, "o": 8}[s[1].lower()]:
+        s = s[2:]
+    if not s or s == ".":
+        raise ValueError("Falta el número.")
+    ip, _, fp = s.partition(".")
+    alpha = B_DIG if b > 36 else B_DIG[:36]
+
+    def dig(c):
+        k = alpha.find(c if b > 36 else c.upper())
+        if k < 0 or k >= b:
+            raise ValueError(f"El dígito «{c}» no existe en base {b}.")
+        return k
+    v = Fraction(0)
+    for c in ip:
+        v = v * b + dig(c)
+    w = Fraction(1, b)
+    for c in fp:
+        v += dig(c) * w
+        w /= b
+    return -v if neg else v
+
+
+def base_fmt(v, b, nd=16):
+    """Fraction → texto en base b; marca el período entre paréntesis o corta con «…»."""
+    neg, v = v < 0, abs(v)
+    ip, fp = int(v), v - int(v)
+    out = ""
+    while ip:
+        ip, r = divmod(ip, b)
+        out = B_DIG[r] + out
+    out = out or "0"
+    if fp:
+        fr, seen = "", {}
+        while fp and len(fr) < nd:
+            if fp in seen:
+                k = seen[fp]
+                fr = fr[:k] + "(" + fr[k:] + ")"
+                fp = 0
+                break
+            seen[fp] = len(fr)
+            fp *= b
+            d = int(fp)
+            fr += B_DIG[d]
+            fp -= d
+        out += "." + fr + ("…" if fp else "")
+    return ("-" if neg else "") + out
+
+
+def tf_step(num, den, n=3000):
+    """Respuesta al escalón de H(s) = num/den (coeficientes de mayor a menor grado), integrando el espacio de estados con RK4."""
+    num, den = np.trim_zeros(np.asarray(num, float), "f"), np.trim_zeros(np.asarray(den, float), "f")
+    if den.size < 2 or num.size == 0 or num.size > den.size:
+        return None
+    a = den / den[0]
+    b = np.concatenate([np.zeros(den.size - num.size), num]) / den[0]
+    k = den.size - 1
+    D = b[0]
+    A = np.zeros((k, k))
+    A[0, :] = -a[1:]
+    if k > 1:
+        A[1:, :-1] = np.eye(k - 1)
+    B = np.zeros(k)
+    B[0] = 1.0
+    C = b[1:] - D * a[1:]
+    p = np.roots(a)
+    mod = np.abs(p)[np.abs(p) > 1e-9]
+    if np.all(p.real < -1e-12):
+        T = min(12.0 / (-p.real).min(), 1e9)
+    else:
+        T = 20.0 / mod.min() if mod.size else 10.0
+    steps = int(min(max(n, T * (mod.max() if mod.size else 1.0) * 20), 40000))
+    t = np.linspace(0, T, steps + 1)
+    h = t[1] - t[0]
+    x, y = np.zeros(k), np.empty(steps + 1)
+    y[0] = D
+    with np.errstate(all="ignore"):
+        for i in range(steps):
+            k1 = A @ x + B
+            k2 = A @ (x + h / 2 * k1) + B
+            k3 = A @ (x + h / 2 * k2) + B
+            k4 = A @ (x + h * k3) + B
+            x = x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+            y[i + 1] = C @ x + D
+    y[~np.isfinite(y)] = np.nan
+    return t, y
+
+
+# ------------------------------------------------ v7: procedimiento del cálculo ---
+def _pf(e):
+    s = str(e).replace("**", "^").replace("*", "·")
+    return re.sub(r"\boo\b", "∞", s)
+
+
+def split_top(s):
+    parts, depth, cur = [], 0, ""
+    for ch in s:
+        depth += ch in "([{"
+        depth -= ch in ")]}"
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [p.strip() for p in parts]
+
+
+INT_ES = {"Constant": "integral de una constante", "ConstantTimes": "se saca la constante fuera de la integral", "Power": "regla de la potencia",
+          "Add": "la integral de una suma es la suma de las integrales", "U": "sustitución (cambio de variable)", "Parts": "integración por partes",
+          "Exp": "exponencial", "Log": "logaritmo", "Reciprocal": "1/x → ln|x|", "Trig": "integral trigonométrica directa", "ArcTan": "arcotangente",
+          "Rewrite": "se reescribe el integrando", "Alternatives": "se elige uno de los caminos posibles", "DontKnow": "sin método elemental",
+          "PartialFractions": "fracciones parciales", "TrigSubstitution": "sustitución trigonométrica", "Sqrt": "raíz", "Heaviside": "función escalón",
+          "Piecewise": "función por tramos", "Mul": "producto", "NonElementary": "función no elemental"}
+
+
+def integral_rules(f, v, limit=14):
+    try:
+        from sympy.integrals.manualintegrate import integral_steps
+        lines = []
+
+        def walk(r, d):
+            if len(lines) >= limit or r is None:
+                return
+            nm = type(r).__name__.replace("Rule", "")
+            lines.append("  " * d + f"{INT_ES.get(nm, nm)}: ∫ {_pf(getattr(r, 'integrand', ''))} d{v}")
+            for k, val in vars(r).items():
+                if hasattr(val, "integrand") and k != "integrand":
+                    walk(val, d + 1)
+                elif isinstance(val, (list, tuple)):
+                    for x in val:
+                        if hasattr(x, "integrand"):
+                            walk(x, d + 1)
+        walk(integral_steps(f, v), 0)
+        return lines
+    except Exception:
+        return []
+
+
+_DER = {"sin": "cos(u)·u′", "cos": "−sin(u)·u′", "tan": "u′/cos²(u)", "exp": "exp(u)·u′", "log": "u′/u", "asin": "u′/√(1−u²)", "acos": "−u′/√(1−u²)",
+        "atan": "u′/(1+u²)", "sinh": "cosh(u)·u′", "cosh": "sinh(u)·u′", "tanh": "u′/cosh²(u)", "Abs": "signo(u)·u′"}
+
+
+def diff_rules(f, v, d=0, out=None):
+    out = [] if out is None else out
+    if len(out) >= 16 or d > 3:
+        return out
+    ind = "  " * d
+    if not f.has(v):
+        out.append(ind + f"{_pf(f)} no depende de {v}: su derivada es 0")
+    elif f == v:
+        out.append(ind + f"d{v}/d{v} = 1")
+    elif f.is_Add:
+        out.append(ind + "Regla de la suma: se deriva término a término")
+        for t in f.args:
+            diff_rules(t, v, d + 1, out)
+    elif f.is_Mul:
+        c, rest = f.as_independent(v)
+        if c != 1:
+            out.append(ind + f"Constante {_pf(c)} fuera de la derivada; se deriva {_pf(rest)}")
+            diff_rules(rest, v, d + 1, out)
+        else:
+            out.append(ind + "Regla del producto: (u·w)′ = u′·w + u·w′ con " + " ; ".join(_pf(a) for a in f.args))
+            for a in f.args:
+                diff_rules(a, v, d + 1, out)
+    elif f.is_Pow:
+        b, e = f.args
+        if not e.has(v):
+            out.append(ind + f"Potencia con cadena: ({_pf(b)})^{_pf(e)} → {_pf(e)}·({_pf(b)})^({_pf(e - 1)})·({_pf(b)})′")
+            if b != v:
+                diff_rules(b, v, d + 1, out)
+        elif not b.has(v):
+            out.append(ind + f"Exponencial de base {_pf(b)}: a^u → a^u·ln(a)·u′, con u = {_pf(e)}")
+            diff_rules(e, v, d + 1, out)
+        else:
+            out.append(ind + "u^w con ambos variables: se usa u^w·(w′·ln u + w·u′/u)")
+    elif f.is_Function and len(f.args) == 1:
+        u = f.args[0]
+        out.append(ind + f"Regla de la cadena con {f.func.__name__}(u), u = {_pf(u)}: {_DER.get(f.func.__name__, 'f′(u)·u′')}")
+        if u != v:
+            diff_rules(u, v, d + 1, out)
+    else:
+        out.append(ind + f"{_pf(f)}: se deriva directamente")
+    return out
+
+
+def _tolerant(fn):
+    def g(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except TypeError:
+            kw.pop("evaluate", None)
+            return fn(*a, **kw)
+    return g
+
+
+def _lazy_env(env, deg):
+    """Funciones que construyen el nodo sin evaluarlo, para poder mostrar cada operación."""
+    conv = (lambda a: a * sp.pi / 180) if deg else (lambda a: a)
+    E = {k: (_tolerant(v) if callable(v) and not isinstance(v, (sp.Basic, type)) else v) for k, v in env.items()}
+    for nm, fn in (("sin", sp.sin), ("cos", sp.cos), ("tan", sp.tan)):
+        E[nm] = lambda a, fn=fn, **kw: fn(conv(a), evaluate=False)
+    for nm, fn in (("sinh", sp.sinh), ("cosh", sp.cosh), ("tanh", sp.tanh), ("exp", sp.exp), ("Abs", sp.Abs)):
+        E[nm] = lambda a, fn=fn, **kw: fn(a, evaluate=False)
+    E["sqrt"] = lambda a, **kw: sp.Pow(a, sp.Rational(1, 2), evaluate=False)
+    E["ln"] = E["log"] = lambda a, b=None, **kw: sp.log(a, evaluate=False) if b is None else sp.log(a, b)
+    return E
+
+
+def proc_steps(ctx, deg, res):
+    """Pasos del cálculo → [(etiqueta, texto)]."""
+    if not ctx or not ctx.get("src"):
+        return []
+    src = ctx["src"].split("->")[0].strip()
+    env = make_env(deg, ctx.get("mem") or {}, ctx.get("ans", 0))
+    close = lambda t: t + ")" * max(0, t.count("(") - t.count(")"))
+    pe = lambda t, **kw: parse_expr(close(t), local_dict=kw.pop("env", env), transformations=TRANS, **kw)
+    out = []
+
+    def add(t):
+        if not out or out[-1][1] != t:
+            out.append((f"Paso {len(out) + 1}", t))
+    try:
+        m = re.fullmatch(r"(integrate|diff|limit|sigma|prodf|solve|raices|raicesn|expand|factor|simplify|apart|taylor)\((.*)\)", src, re.S)
+        if m:
+            _proc_call(m.group(1), split_top(m.group(2)), pe, add)
+        else:
+            _proc_expr(src, pe, add, deg, env)
+    except Exception:
+        if not out:
+            out.append(("Procedimiento", "no disponible para esta expresión"))
+    if res is not None and not isinstance(res, str):
+        add("Resultado: " + _pf(res) + (f"  ≈ {sp.N(res, 12)}" if isinstance(res, sp.Basic) and not res.free_symbols and not res.is_Integer and not isinstance(res, sp.Float) else ""))
+    return out[:40]
+
+
+def _proc_expr(src, pe, add, deg, env):
+    if deg and re.search(r"\b(sin|cos|tan)\(", src):
+        add("Modo DEG: las funciones trigonométricas toman grados (sin(x) = sin(π·x/180))")
+    try:
+        e = pe(src, env=_lazy_env(env, deg), evaluate=False)
+    except Exception:
+        e = pe(src)
+    add("Expresión interpretada: " + _pf(e))
+    steps = []
+
+    def walk(n):
+        if n.is_Atom or not n.args:
+            return n
+        kids = [walk(a) for a in n.args]
+        try:
+            shown = n.func(*kids, evaluate=False)
+        except Exception:
+            shown = n.func(*kids)
+        try:
+            val = n.func(*kids)
+        except Exception:
+            val = shown
+        if shown != val and _pf(shown) != _pf(val) and not (n.is_Mul and len(kids) == 2 and kids[0] == -1 and kids[1].is_Number):
+            steps.append(f"{_pf(shown)} = {_pf(val)}")
+        return val
+    walk(e)
+    if len(steps) >= 2:
+        add("Se resuelve de adentro hacia afuera: paréntesis → funciones y potencias → × ÷ → + −")
+    for s in steps[:25]:
+        add(s)
+    if len(steps) > 25:
+        add("… (siguen más operaciones)")
+    if not steps:
+        add("No hay operaciones por resolver: es un valor directo")
+
+
+def _proc_call(name, args, pe, add):
+    v = X
+    if name == "integrate":
+        f = pe(args[0])
+        v = pe(args[1]) if len(args) > 1 else X
+        defi = len(args) == 4
+        a, b = (pe(args[2]), pe(args[3])) if defi else (None, None)
+        add(f"Integral: ∫ {_pf(f)} d{v}" + (f" entre {a} y {b}" if defi else ""))
+        for ln in integral_rules(f, v):
+            add(ln)
+        F = sp.integrate(f, v)
+        add(f"Primitiva: F({v}) = {_pf(F)}" + ("" if defi else " + C"))
+        if defi:
+            Fa, Fb = F.subs(v, a), F.subs(v, b)
+            add(f"Regla de Barrow: F({_pf(b)}) − F({_pf(a)}) = ({_pf(Fb)}) − ({_pf(Fa)})")
+            add(f"= {_pf(sp.simplify(Fb - Fa))}")
+        else:
+            try:
+                add("Comprobación: F′ = f ✓" if sp.simplify(sp.diff(F, v) - f) == 0 else "Comprobación: F′ difiere de f en una forma equivalente")
+            except Exception:
+                pass
+    elif name == "diff":
+        f = pe(args[0])
+        v = pe(args[1]) if len(args) > 1 else X
+        n = int(args[2]) if len(args) > 2 else 1
+        add(f"Derivada de {_pf(f)} respecto de {v}" + (f" ({n} veces)" if n > 1 else ""))
+        for ln in diff_rules(f, v):
+            add(ln)
+        g = f
+        for k in range(1, n + 1):
+            g = sp.diff(g, v)
+            if n > 1:
+                add(f"Derivada de orden {k}: {_pf(g)}")
+        add("Simplificada: " + _pf(sp.simplify(g)))
+    elif name == "limit":
+        f, v, p = pe(args[0]), pe(args[1]), pe(args[2])
+        add(f"Límite de {_pf(f)} cuando {v} → {_pf(p)}")
+        try:
+            val = f.subs(v, p)
+            if val.is_finite and val is not sp.nan:
+                add(f"Sustitución directa: f({_pf(p)}) = {_pf(val)}")
+            else:
+                add("Sustituir da una indeterminación o infinito: hay que simplificar, factorizar o usar series")
+        except Exception:
+            add("La sustitución directa no se puede evaluar")
+        pts = [(10.0 ** k) for k in range(1, 6)] if p in (sp.oo, -sp.oo) else None
+        if p in (sp.oo, -sp.oo):
+            sg = 1 if p == sp.oo else -1
+            for h in (10, 100, 1000, 10 ** 5):
+                add(f"{v} = {sg * h}: f ≈ {sp.N(f.subs(v, sg * h), 8)}")
+        else:
+            for h in (sp.Rational(1, 10), sp.Rational(1, 1000), sp.Rational(1, 100000)):
+                try:
+                    add(f"{v} = {_pf(p)} ± {h}: f ≈ {sp.N(f.subs(v, p - h), 8)} (izq.) / {sp.N(f.subs(v, p + h), 8)} (der.)")
+                except Exception:
+                    break
+    elif name in ("sigma", "prodf"):
+        f, k, a, b = (pe(x) for x in args[:4])
+        op = "Sumatoria" if name == "sigma" else "Productoria"
+        sym = "+" if name == "sigma" else "·"
+        add(f"{op} de {_pf(f)} con {k} desde {_pf(a)} hasta {_pf(b)}")
+        try:
+            n_end = None if b in (sp.oo, -sp.oo) else int(b - a)
+            idx = list(range(int(a), int(a) + (min(n_end, 5) if n_end is not None else 5) + 1))
+            terms = [f.subs(k, i) for i in idx]
+            add(f" {sym} ".join(_pf(t) for t in terms) + (f" {sym} … {sym} {_pf(f.subs(k, b))}" if n_end is not None and n_end > 5 else (f" {sym} …" if n_end is None else "")))
+        except Exception:
+            pass
+    elif name in ("solve", "raices", "raicesn"):
+        _proc_solve(name, args, pe, add)
+    elif name == "taylor":
+        f, v, a, n = pe(args[0]), pe(args[1]), pe(args[2]), int(pe(args[3]))
+        add(f"Polinomio de Taylor de grado {n} en {v} = {_pf(a)}: Σ f⁽ᵏ⁾({_pf(a)})/k! · ({v} − {_pf(a)})ᵏ")
+        g = f
+        for kk in range(0, min(n, 6) + 1):
+            add(f"k = {kk}: f⁽ᵏ⁾({_pf(a)}) = {_pf(sp.simplify(g.subs(v, a)))}")
+            g = sp.diff(g, v)
+    else:
+        f = pe(args[0])
+        what = {"expand": "se desarrollan productos y potencias", "factor": "se factoriza", "simplify": "se simplifica algebraicamente",
+                "apart": "se descompone en fracciones parciales"}[name]
+        add(f"{name}: {what}")
+        add("Partiendo de: " + _pf(f))
+
+
+def _proc_solve(name, args, pe, add):
+    x = X
+    if name == "solve":
+        e = pe(args[0])
+        x = pe(args[1]) if len(args) > 1 else X
+        e0 = e.lhs - e.rhs if isinstance(e, sp.Equality) else e
+        if isinstance(e, sp.Equality):
+            add(f"Se pasa todo a un lado: {_pf(e.lhs)} − ({_pf(e.rhs)}) = 0  →  {_pf(sp.expand(e0))} = 0")
+    else:
+        e0 = pe(args[0]) if len(args) == 1 and not re.fullmatch(r"[-\d.,\s]+", args[0]) else sum(pe(c) * x ** (len(args) - 1 - i) for i, c in enumerate(args))
+        add(f"Polinomio: {_pf(sp.expand(e0))} = 0")
+    P = sp.Poly(e0, x) if e0.is_polynomial(x) else None
+    if P is not None:
+        add(f"Es un polinomio de grado {P.degree()}")
+        cs = P.all_coeffs()
+        if P.degree() == 2:
+            a, b, c = cs
+            add(f"a = {_pf(a)}, b = {_pf(b)}, c = {_pf(c)}  →  Δ = b² − 4ac = {_pf(b * b - 4 * a * c)}")
+            add(f"x = (−b ± √Δ)/(2a) = ({_pf(-b)} ± √({_pf(b * b - 4 * a * c)}))/(2·{_pf(a)})")
+        elif P.degree() >= 2:
+            add("Factorización: " + _pf(sp.factor(e0)) + "  → se iguala cada factor a 0")
+    else:
+        add("No es un polinomio: se despeja la incógnita con métodos algebraicos o numéricos")
+
+
+
 # ------------------------------------------------ números gigantes ---
 LIMIT_BITS = 100_000     # potencias de hasta ~30000 cifras se calculan; más, quedan como expresión
 BIG_DIGITS = 300         # más de 300 cifras: notación científica
@@ -771,6 +1186,16 @@ def row_str(row):
                 i += m.end()
                 continue
         if it.isalpha():
+            if UVARS:
+                k = i
+                while k < len(items) and isinstance(items[k], str) and items[k].isalnum():
+                    k += 1
+                txt = "".join(items[i:k])
+                nm = next((n for n in sorted(UVARS, key=len, reverse=True) if txt.startswith(n)), None)
+                if nm:
+                    out.append(nm)
+                    i += len(nm)
+                    continue
             j = i
             while j < len(items) and isinstance(items[j], str) and items[j].isalpha():
                 j += 1
@@ -958,8 +1383,8 @@ def evaluate(s, deg, mem, ans):
     var = None
     if "->" in s:
         s, var = s.rsplit("->", 1)
-        var = var.strip()
-        if var not in mem:
+        var = var.strip().replace("*", "")
+        if var not in mem and not valid_uvar(var):
             raise ValueError("variable")
     s = s + ")" * max(0, s.count("(") - s.count(")"))
     res = parse_expr(s, local_dict=make_env(deg, mem, ans), transformations=TRANS)
@@ -1219,7 +1644,8 @@ def _col(v):
     d = [COL.index(v["b1"]), COL.index(v["b2"])] + ([COL.index(v["b3"])] if v["n"] == "5" else [])
     val = int("".join(map(str, d))) * MULT[v["m"]]
     t = TOL[v["t"]]
-    return [row("Valor", val, "Ω"), row("Tolerancia", float(t), "%"), row("Rango", f"{eng(val * (1 - t / 100), 'Ω')} … {eng(val * (1 + t / 100), 'Ω')}")]
+    return [row("Valor", val, "Ω"), row("Tolerancia", float(t), "%"), row("Rango", f"{eng(val * (1 - t / 100), 'Ω')} … {eng(val * (1 + t / 100), 'Ω')}"),
+            row("Bandas", Swatches([v["b1"], v["b2"]] + ([v["b3"]] if v["n"] == "5" else []) + [v["m"], v["t"]]))]
 
 
 @calc("Electrónica", "Valor → código de colores", "Resistencia de 4 bandas (2 dígitos significativos).",
@@ -1234,7 +1660,7 @@ def _col2(v):
     m = COL[e] if 0 <= e <= 9 else names.get(e)
     if m is None:
         raise ValueError("Valor fuera de rango para 4 bandas.")
-    return [row("Bandas", f"{COL[dig // 10]} - {COL[dig % 10]} - {m} - {v['t']}")]
+    return [row("Bandas", Swatches([COL[dig // 10], COL[dig % 10], m, v["t"]]))]
 
 
 @calc("Electrónica", "555 astable", "Oscilador libre: f = 1.44 / ((R1 + 2·R2)·C).",
@@ -2105,11 +2531,202 @@ def _st(v):
             row("Mínimo", d[0]), row("Máximo", d[-1])]
 
 
-@calc("Matemática", "Bases numéricas", "Convierte entre binario, octal, decimal y hexadecimal.",
-      [T_("x", "Número", "255"), C_("b", "Base de entrada", ["10", "2", "8", "16"])])
+@calc("Matemática", "Bases numéricas", "Escribí el número y su base (la que quieras, de 2 a 62); acepta negativos y parte fraccionaria. «Base de salida» también es libre.",
+      [T_("x", "Número", "255"), T_("b", "Base de entrada", "10"), T_("o", "Base de salida (opcional)", "7")])
 def _base(v):
-    n = int(v["x"].strip(), int(v["b"]))
-    return [row("Decimal", str(n)), row("Binario", format(n, "b")), row("Octal", format(n, "o")), row("Hexadecimal", format(n, "X"))]
+    try:
+        b = int(v["b"].strip())
+        o = int(v["o"].strip()) if v["o"].strip() else None
+    except ValueError:
+        raise ValueError("Las bases tienen que ser números enteros de 2 a 62.")
+    n = base_parse(v["x"], b)
+    out = [row("Valor exacto", str(n) if n.denominator == 1 else f"{n.numerator}/{n.denominator}"), row("Decimal", base_fmt(n, 10))]
+    if o is not None:
+        if not 2 <= o <= 62:
+            raise ValueError("La base de salida tiene que estar entre 2 y 62.")
+        out.append(row(f"En base {o}", base_fmt(n, o)))
+    for bb, nm in ((2, "Binario"), (3, "Ternario"), (8, "Octal"), (12, "Docenal"), (16, "Hexadecimal"), (20, "Vigesimal"), (32, "Base 32"), (36, "Base 36"), (60, "Sexagesimal (0-9 A-Z a-x)")):
+        out.append(row(f"{nm} (base {bb})", base_fmt(n, bb)))
+    return out
+
+
+# ---- v7: electrónica, microcontroladores y redes
+@calc("Electrónica", "Par de resistencias E12/E24/E96 para una relación", "Realimentación Vout = Vref·(1+R1/R2) o divisor Vout = Vin·R2/(R1+R2). Busca los 5 mejores pares normalizados.",
+      [C_("t", "Esquema", ["Realimentación: Vout = Vref·(1+R1/R2)", "Divisor: Vout = Vin·R2/(R1+R2)"]), N_("vref", "Vref (o Vin)", "1.25", "V"),
+       N_("vo", "Vout deseada", "5", "V"), C_("ser", "Serie", ["E24", "E96", "E12"]), N_("rmin", "R2 mínima", "1k", "Ω"), N_("rmax", "R2 máxima", "100k", "Ω")])
+def _pair(v):
+    import bisect
+    fb = v["t"].startswith("Real")
+    k = v["vo"] / v["vref"] - 1 if fb else v["vref"] / v["vo"] - 1
+    if k <= 0:
+        raise ValueError("Con ese esquema Vout debe ser " + ("mayor que Vref." if fb else "menor que Vin."))
+    base = SERIES[v["ser"]]
+    allv = sorted(b * 10.0 ** d for d in range(-1, 9) for b in base)
+    out = {}
+    for r2 in allv:
+        if not v["rmin"] * 0.9999 <= r2 <= v["rmax"] * 1.0001:
+            continue
+        i = bisect.bisect_left(allv, k * r2)
+        for r1 in allv[max(0, i - 1):i + 1]:
+            vo = v["vref"] * (1 + r1 / r2) if fb else v["vref"] * r2 / (r1 + r2)
+            out[(r1, r2)] = (abs(vo - v["vo"]) / v["vo"], vo)
+    best = sorted(out.items(), key=lambda kv: (round(kv[1][0], 9), kv[0][0] + kv[0][1]))[:5]
+    rows = [row("Relación R1/R2 necesaria", k)]
+    for n, ((r1, r2), (e, vo)) in enumerate(best, 1):
+        rows.append(row(f"{n}) R1 = {eng(r1, 'Ω')}   R2 = {eng(r2, 'Ω')}", f"Vout = {vo:.5g} V   error {e * 100:.3f} %"))
+    return rows
+
+
+@calc("Electrónica", "Ruido térmico (Johnson) de una resistencia", "vn = √(4·k·T·R·B), in = √(4·k·T·B/R).",
+      [N_("r", "R", "10k", "Ω"), N_("b", "Ancho de banda", "20k", "Hz"), N_("t", "Temperatura", "25", "°C")])
+def _jn(v):
+    kT = 1.380649e-23 * (v["t"] + 273.15)
+    vn = math.sqrt(4 * kT * v["r"] * v["b"])
+    return [row("Tensión de ruido (RMS)", vn, "V"), row("Pico a pico (≈6.6σ)", vn * 6.6, "V"), row("Densidad espectral", math.sqrt(4 * kT * v["r"]), "V/√Hz"),
+            row("Corriente de ruido (RMS)", math.sqrt(4 * kT * v["b"] / v["r"]), "A"), row("Relativo a 1 V", 20 * math.log10(vn), "dBV")]
+
+
+@calc("Electrónica", "ADC / DAC: LSB, SNR y ENOB", "LSB = Vref/2^N; SNR ideal = 6.02·N + 1.76 dB; ENOB = (SINAD − 1.76)/6.02.",
+      [N_("vref", "Vref (fondo de escala)", "3.3", "V"), N_("n", "Resolución", "12", "bits"), O_("sinad", "SINAD medida (opcional)", "", "dB"), O_("res", "Resolución buscada (opcional)", "", "V")])
+def _adcq(v):
+    n, lsb = v["n"], v["vref"] / 2 ** v["n"]
+    out = [row("LSB", lsb, "V"), row("Niveles", float(2 ** int(n))), row("Ruido de cuantización (RMS)", lsb / math.sqrt(12), "V"),
+           row("SNR ideal", 6.02 * n + 1.76, "dB"), row("Rango dinámico ideal", 6.02 * n, "dB")]
+    if v["sinad"] is not None:
+        out.append(row("ENOB", (v["sinad"] - 1.76) / 6.02, "bits"))
+    if v["res"]:
+        out.append(row("Bits necesarios para esa resolución", float(math.ceil(math.log2(v["vref"] / v["res"])))))
+    return out
+
+
+@calc("Microcontroladores", "Timer STM32: PSC y ARR", "f_out = f_clk/((PSC+1)·(ARR+1)). Lista las 3 mejores combinaciones: menor error y, a igual error, más resolución (ARR más grande).",
+      [N_("fclk", "Reloj del timer", "72M", "Hz"), N_("f", "Frecuencia deseada", "1k", "Hz"), C_("bits", "Ancho del contador", ["16 bits", "32 bits"])])
+def _tim(v):
+    mx = 65535 if v["bits"].startswith("16") else 4294967295
+    N = v["fclk"] / v["f"]
+    if N < 2:
+        raise ValueError("La frecuencia deseada es demasiado alta para ese reloj.")
+    psc = np.arange(0, min(65535, int(N)) + 1, dtype=np.float64)
+    arr = np.rint(N / (psc + 1)) - 1
+    ok = (arr >= 1) & (arr <= mx)
+    psc, arr = psc[ok], arr[ok]
+    if psc.size == 0:
+        raise ValueError("No hay PSC/ARR posibles: la frecuencia es muy baja para ese ancho de contador.")
+    fo = v["fclk"] / ((psc + 1) * (arr + 1))
+    err = np.abs(fo - v["f"]) / v["f"]
+    order = np.lexsort((-arr, np.round(err, 12)))[:3]
+    out = []
+    for n, i in enumerate(order, 1):
+        out.append(row(f"{n}) PSC = {int(psc[i])}   ARR = {int(arr[i])}", f"f = {eng(float(fo[i]), 'Hz', 8)}   error {err[i] * 1e6:.3g} ppm"))
+    i = order[0]
+    return out + [row("Paso del contador (1 tick)", (psc[i] + 1) / v["fclk"], "s"), row("Período", (psc[i] + 1) * (arr[i] + 1) / v["fclk"], "s"),
+                  row("PWM: pasos de resolución", float(arr[i] + 1)), row("Duty 50 % → CCR", float(round((arr[i] + 1) / 2)))]
+
+
+@calc("Microcontroladores", "UART: error de baudrate (BRR)", "USARTDIV = f_clk/(16·baud) con sobremuestreo ×16 (fracción de 4 bits) o f_clk/(8·baud) con ×8 (3 bits).",
+      [N_("fclk", "Reloj del periférico (PCLK)", "72M", "Hz"), N_("baud", "Baudrate deseado", "115200", "bps"), C_("os", "Sobremuestreo", ["×16", "×8"])])
+def _uart(v):
+    os_ = 16 if v["os"].endswith("16") else 8
+    fb = 4 if os_ == 16 else 3
+    div = v["fclk"] / (os_ * v["baud"])
+    q = int(round(div * 2 ** fb))
+    if q < 2 ** fb:
+        raise ValueError("El baudrate es demasiado alto para ese reloj.")
+    mant, frac = divmod(q, 2 ** fb)
+    real = v["fclk"] / (os_ * q / 2 ** fb)
+    err = (real - v["baud"]) / v["baud"] * 100
+    veredicto = "excelente" if abs(err) < 0.5 else "bien" if abs(err) < 2 else "justo (el receptor suma su propio error)" if abs(err) < 3 else "no usable"
+    return [row("USARTDIV exacto", div), row("Mantisa / fracción", f"{mant} / {frac}"), row("BRR", f"0x{(mant << 4) | frac:04X}"),
+            row("Baudrate real", real, "bps"), row("Error", err, "%"), row("Veredicto", veredicto)]
+
+
+@calc("Microcontroladores", "ADC STM32: impedancia de fuente máxima", "R_AIN(máx) = Ts/(f_ADC·C_ADC·ln(2^(N+2))) − R_ADC (AN2834). Valores de ejemplo de la familia F1; mirá tu hoja de datos.",
+      [N_("ts", "Tiempo de muestreo", "55.5", "ciclos"), N_("fadc", "Reloj del ADC", "12M", "Hz"), N_("cadc", "C_ADC", "8p", "F"), N_("radc", "R_ADC", "1k", "Ω"),
+       N_("n", "Resolución", "12", "bits"), O_("rs", "R de tu fuente (para verificar)", "10k", "Ω")])
+def _adcz(v):
+    k = v["fadc"] * v["cadc"] * math.log(2 ** (v["n"] + 2))
+    out = [row("R de fuente máxima", v["ts"] / k - v["radc"], "Ω"), row("Tiempo de muestreo", v["ts"] / v["fadc"], "s")]
+    if v["rs"] is not None:
+        need = (v["rs"] + v["radc"]) * k
+        out.append(row("Ciclos mínimos para tu fuente", need))
+        f1 = [1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5]
+        out.append(row("Siguiente tiempo F1 disponible", next((f"{c} ciclos" for c in f1 if c >= need), "ninguno alcanza: bajá f_ADC o poné un buffer")))
+    return out
+
+
+@calc("Microcontroladores", "I²C: resistencias pull-up", "Rp(mín) = (Vdd − V_OL)/I_OL; Rp(máx) = t_r/(0.8473·C_b).",
+      [N_("vdd", "Vdd", "3.3", "V"), N_("cb", "Capacidad del bus", "100p", "F"), C_("m", "Modo", ["Estándar 100 kHz (tr 1000 ns)", "Rápido 400 kHz (tr 300 ns)", "Rápido+ 1 MHz (tr 120 ns)"]),
+       N_("iol", "I_OL", "3m", "A"), N_("vol", "V_OL máxima", "0.4", "V")])
+def _i2c(v):
+    tr = 1000e-9 if v["m"].startswith("Est") else 120e-9 if "+" in v["m"] else 300e-9
+    lo, hi = (v["vdd"] - v["vol"]) / v["iol"], tr / (0.8473 * v["cb"])
+    out = [row("Rp mínima", lo, "Ω"), row("Rp máxima", hi, "Ω")]
+    if lo >= hi:
+        return out + [row("Resultado", "no hay valor posible: bajá la capacidad del bus, la velocidad o subí I_OL")]
+    g = nearest(math.sqrt(lo * hi), "E24")
+    return out + [row("Recomendada (E24, media geométrica)", g, "Ω"), row("Corriente con el bus en bajo", v["vdd"] / g, "A"), row("Tiempo de subida real", 0.8473 * g * v["cb"], "s")]
+
+
+@calc("Redes", "Subredes IPv4 (CIDR / VLSM)", "Dirección con prefijo (192.168.1.37/24). Con un prefijo mayor en el segundo campo, lista las subredes resultantes.",
+      [T_("ip", "Dirección/prefijo", "192.168.1.37/24"), O_("p2", "Dividir en subredes de prefijo", "26", "")])
+def _cidr(v):
+    import ipaddress
+    it = ipaddress.ip_interface(v["ip"].strip())
+    net = it.network
+    hosts = max(net.num_addresses - 2, 0) if net.prefixlen < 31 else net.num_addresses
+    first, last = (net.network_address + 1, net.broadcast_address - 1) if net.prefixlen < 31 else (net.network_address, net.broadcast_address)
+    out = [row("Dirección", str(it.ip)), row("Red", f"{net.network_address}/{net.prefixlen}"), row("Máscara", str(net.netmask)), row("Wildcard", str(net.hostmask)),
+           row("Broadcast", str(net.broadcast_address)), row("Primer / último host", f"{first} – {last}"), row("Hosts útiles", float(hosts)),
+           row("Privada", "sí" if it.ip.is_private else "no")]
+    if v["p2"] is not None:
+        p2 = int(v["p2"])
+        if not net.prefixlen < p2 <= 32:
+            raise ValueError(f"El prefijo de las subredes debe estar entre /{net.prefixlen + 1} y /32.")
+        subs = list(net.subnets(new_prefix=p2))
+        out.append(row(f"Subredes /{p2}", f"{len(subs)} de {max(subs[0].num_addresses - 2, 0)} hosts útiles"))
+        for i, s_ in enumerate(subs[:8], 1):
+            out.append(row(f"  {i}) {s_}", f"{s_.network_address + (1 if p2 < 31 else 0)} – {s_.broadcast_address - (1 if p2 < 31 else 0)}"))
+        if len(subs) > 8:
+            out.append(row("  …", f"y {len(subs) - 8} más"))
+    return out
+
+
+@calc("Microcontroladores", "IEEE-754: float32 / float64 y bits", "Valor decimal (3.14159) o patrón hexadecimal (0x40490FDB) → signo, exponente, mantisa y valor realmente almacenado.",
+      [T_("x", "Valor o 0x…", "3.14159"), C_("t", "Formato", ["float32", "float64"])])
+def _ieee(v):
+    import struct
+    d32 = v["t"] == "float32"
+    nb, eb = (32, 8) if d32 else (64, 11)
+    s = v["x"].strip()
+    if s.lower().startswith("0x"):
+        bits = int(s, 16)
+    else:
+        val = float(sp.N(parse_expr(rkm_text(pre(s)), local_dict=make_env(True, {}, 0), transformations=TRANS)))
+        bits = struct.unpack(">I" if d32 else ">Q", struct.pack(">f" if d32 else ">d", val))[0]
+    got = struct.unpack(">f" if d32 else ">d", bits.to_bytes(nb // 8, "big"))[0]
+    sign, ex, man = bits >> (nb - 1), (bits >> (nb - 1 - eb)) & (2 ** eb - 1), bits & (2 ** (nb - 1 - eb) - 1)
+    bias = 2 ** (eb - 1) - 1
+    tipo = "NaN" if ex == 2 ** eb - 1 and man else "infinito" if ex == 2 ** eb - 1 else "cero" if ex == 0 and man == 0 else "subnormal" if ex == 0 else "normal"
+    mb = format(man, f"0{nb - 1 - eb}b")
+    return [row("Patrón", f"0x{bits:0{nb // 4}X}"), row("Bits", f"{sign} {format(ex, f'0{eb}b')} {mb}"), row("Signo", "−" if sign else "+"),
+            row("Exponente", f"{ex} (sesgado) → {ex - bias if ex else 1 - bias}"), row("Mantisa", f"{man} (0x{man:X})"), row("Tipo", tipo),
+            row("Valor almacenado", repr(got)), row("Error respecto de lo escrito", "—" if s.lower().startswith("0x") else f"{abs(got - val):.3g}")]
+
+
+@calc("Microcontroladores", "Entero: complemento a dos, hex y binario", "Muestra un entero como lo guarda un registro de N bits.",
+      [T_("x", "Valor (decimal o 0x…)", "-100"), C_("n", "Bits", ["8", "16", "32", "64"])])
+def _twos(v):
+    n = int(v["n"])
+    s = v["x"].strip()
+    x = int(s, 16) if s.lower().startswith(("0x", "-0x")) else int(float(sp.N(parse_expr(pre(s), local_dict=make_env(True, {}, 0), transformations=TRANS))))
+    if not -(2 ** (n - 1)) <= x < 2 ** n:
+        raise ValueError(f"No entra en {n} bits.")
+    u = x % 2 ** n
+    sg = u - 2 ** n if u >= 2 ** (n - 1) else u
+    b = format(u, f"0{n}b")
+    return [row("Sin signo", str(u)), row("Con signo (complemento a dos)", str(sg)), row("Hexadecimal", f"0x{u:0{n // 4}X}"),
+            row("Binario", " ".join(b[i:i + 4] for i in range(0, n, 4))), row("Complemento a uno", f"0x{(~u) % 2 ** n:0{n // 4}X}"),
+            row("Rango con signo", f"{-(2 ** (n - 1))} … {2 ** (n - 1) - 1}")]
 
 
 CALC_CATS = []
@@ -2664,7 +3281,7 @@ def deco_art(deco, col, ear, out, w=170, h=44):
 
 
 # ------------------------------------------------ información del resultado ---
-INFO_SECS = [("formas", "Formas de escribirlo (decimal, científica, técnica…)"), ("tipo", "Clasificación: conjuntos numéricos y propiedades"),
+INFO_SECS = [("procedimiento", "Procedimiento del cálculo"), ("formas", "Formas de escribirlo (decimal, científica, técnica…)"), ("tipo", "Clasificación: conjuntos numéricos y propiedades"),
              ("periodico", "Parte decimal: finita, periódica o irracional"), ("primos", "Factorización y primos cercanos"),
              ("bases", "Otras bases, romano y en palabras"), ("digitos", "Dígitos"), ("funciones", "Operaciones con el número"),
              ("fraccion", "Fracción continua y aproximaciones"), ("reconocer", "Reconocimiento (constantes y forma cerrada)"),
@@ -2911,7 +3528,7 @@ def int_info(n):
     return out
 
 
-def analyze(r, deg=True, enabled=None, digits=50):
+def analyze(r, deg=True, enabled=None, digits=50, ctx=None):
     """Todo lo que se pueda saber de un resultado. → dict(sections=[(clave, título, [(etiqueta, valor)])], plot=spec|None)."""
     en = lambda k: (enabled or {}).get(k, True)
     secs, plot = [], None
@@ -2921,6 +3538,8 @@ def analyze(r, deg=True, enabled=None, digits=50):
         if lines and en(key):
             secs.append((key, title, lines))
     title = dict(INFO_SECS)
+    if ctx:
+        add("procedimiento", title["procedimiento"], tmo(lambda: proc_steps(ctx, deg, r), 6.0, []))
     if isinstance(r, str):
         add("formas", title["formas"], [("Texto", r)])
         return dict(sections=secs, plot=None)
@@ -3372,10 +3991,13 @@ ATAJOS DE TECLADO
   Ctrl+K constantes · Ctrl+E calculadoras · Ctrl+G gráficos · Ctrl+H historial · Ctrl+M variables
   Ctrl+F funciones personalizadas · Ctrl+T cambiar tema · Ctrl+R DEG/RAD · Ctrl+D exacto/decimal
   Ctrl+, configuración · F1 ayuda · Ctrl+S y después una letra (A–F o M) guarda el último resultado en esa variable
+  Ctrl+P paleta de comandos (busca calculadoras, funciones, constantes, acciones y temas) · Ctrl+B Bode / Laplace
   Tecla Shift sola = SHIFT de la calculadora
 
 VARIABLES
   A B C D E F y M guardan valores (se conservan al cerrar). 5→A o Ctrl+S+A. El panel Variables (Ctrl+M) los muestra y edita.
+  Variables con nombre: 4k7→R1 o 1/(2*pi*R*C)→fc (mínimo 2 caracteres, letras y números). Después se usan como cualquier valor: R1/2, fc*2.
+  Se guardan solas; en Ctrl+M podés editarlas o quitarlas. No uses nombres de funciones ni de constantes.
   x, y, k... sin valor son variables algebraicas: sirven para derivadas, integrales, solve y gráficos.
 
 FUNCIONES PERSONALIZADAS (Ctrl+F)
@@ -3815,6 +4437,10 @@ class Calc:
         refresh_names()
         self.hist = data.get("hist", [])[-self.set["hist_max"]:]
         self.mem = {v: load_val(data.get("mem", {}).get(v)) for v in VARS}
+        for k_, v_ in data.get("mem", {}).items():
+            if k_ not in VARS and valid_uvar(k_):
+                self.mem[k_] = load_val(v_)
+                UVARS.add(k_)
         self.ans = load_val(data.get("ans"))
         self.calc_state = data.get("calc_state", {})
         self.undo, self.redo, self.err_msg = [], [], ""
@@ -3962,7 +4588,8 @@ class Calc:
         menu = tk.Menu(root)
         hm = tk.Menu(menu, tearoff=0)
         for lab, cmd in (("Información del resultado (Ctrl+I)", self.toggle_info), ("Calculadoras (Ctrl+E)", self.open_calcs), ("Constantes (Ctrl+K)", self.open_consts), ("Variables (Ctrl+M)", self.open_vars),
-                         ("Funciones personalizadas (Ctrl+F)", self.open_funcs), ("Historial (Ctrl+H)", self.open_hist), ("Gráficos (Ctrl+G)", self.open_graph)):
+                         ("Funciones personalizadas (Ctrl+F)", self.open_funcs), ("Historial (Ctrl+H)", self.open_hist), ("Gráficos (Ctrl+G)", self.open_graph),
+                         ("Bode / Laplace (Ctrl+B)", self.open_bode), ("Paleta de comandos (Ctrl+P)", self.open_palette)):
             hm.add_command(label=lab, command=cmd)
         menu.add_cascade(label="Herramientas", menu=hm)
         tm = tk.Menu(menu, tearoff=0)
@@ -4492,11 +5119,14 @@ class Calc:
             return
         try:
             s = pre(row_str(self.ed.root))
+            self.last_src, self.last_ans = s, self.ans
             res, var = run_limited(lambda: evaluate(s, self.deg, self.mem, self.ans), 8.0)
             if isinstance(res, sp.Basic) and res.has(sp.zoo, sp.nan):
                 raise ZeroDivisionError("indefinido")
             if var:
                 self.mem[var] = res
+                if var not in VARS:
+                    UVARS.add(var)
             it = self.ed.root.items
             self.cplus = (len(it) == 1 and isinstance(it[0], Node) and it[0].kind == "int" and len(it[0].rows) == 2
                           and bool(getattr(res, "free_symbols", None)))
@@ -4617,6 +5247,10 @@ class Calc:
             self.open_vars()
         elif a == "FUNCS":
             self.open_funcs()
+        elif a == "PALETA":
+            self.open_palette()
+        elif a == "BODE":
+            self.open_bode()
         elif a in ("M+", "M-"):
             self.mem["M"] = sp.simplify(self.mem["M"] + (self.ans if a == "M+" else -self.ans))
             self.save_data()
@@ -4864,7 +5498,7 @@ class Calc:
         if not self.info_on:
             return
         v = self.info_value()
-        key = (str(v) if v is not None else None, self.deg, json.dumps(self.set["info_sections"], sort_keys=True), self.set["info_digits"], self.set["info_range"])
+        key = (str(v) if v is not None else None, self.deg, json.dumps(self.set["info_sections"], sort_keys=True), self.set["info_digits"], self.set["info_range"], (self.info_src() or {}).get("src"))
         if key == self._info_key and not force:
             return
         self._info_key = key
@@ -4876,10 +5510,11 @@ class Calc:
             self.render_plot(None)
             return
         self.render_info("calc")
+        ctx = self.info_src()
 
         def work():
             try:
-                res = analyze(v, self.deg, dict(self.set["info_sections"]), int(self.set["info_digits"]))
+                res = analyze(v, self.deg, dict(self.set["info_sections"]), int(self.set["info_digits"]), ctx)
             except Exception as ex:
                 res = {"sections": [("err", "Error", [("No se pudo analizar", str(ex))])], "plot": None}
             self.info_q.put((job, res))
@@ -5068,7 +5703,7 @@ class Calc:
                     self.dec = True
             else:
                 act = {"k": "CONST", "g": "GRAPH", "h": "HIST", "t": "THEME", "d": "SD", "r": "DEG", "e": "CALCS", "i": "INFO", "m": "VARS",
-                       "f": "FUNCS", "comma": "SETTINGS"}.get(k)
+                       "f": "FUNCS", "comma": "SETTINGS", "p": "PALETA", "b": "BODE"}.get(k)
                 if act:
                     self.run(act)
             self.draw()
@@ -5158,6 +5793,7 @@ class Calc:
         CUSTOM.clear()
         refresh_names()
         self.mem = {v: sp.Integer(0) for v in VARS}
+        UVARS.clear()
         self.ans, self.last, self.fresh, self.err, self.shift = sp.Integer(0), None, False, False, False
         self.deg = True
         self.ed.clear()
@@ -5448,7 +6084,7 @@ class Calc:
             sel = tree.selection()
             tree.delete(*tree.get_children())
             tree.insert("", "end", iid="Ans", text="Ans", values=(str(self.ans), dec(self.ans)))
-            for v in VARS:
+            for v in list(self.mem):
                 tree.insert("", "end", iid=v, text=v, values=(str(self.mem[v]), dec(self.mem[v])))
             if sel and tree.exists(sel[0]):
                 tree.selection_set(sel[0])
@@ -5469,7 +6105,7 @@ class Calc:
 
         def zero():
             if messagebox.askyesno("Variables", "¿Poner todas las variables en 0?", parent=w):
-                self.mem = {v: sp.Integer(0) for v in VARS}
+                self.mem = {k: sp.Integer(0) for k in self.mem}
                 self.save_data()
 
         def store_ans():
@@ -5477,7 +6113,14 @@ class Calc:
             if s and s[0] != "Ans":
                 self.mem[s[0]] = self.ans
                 self.save_data()
+        def remove():
+            s = tree.selection()
+            if s and s[0] in self.mem and s[0] not in VARS:
+                del self.mem[s[0]]
+                UVARS.discard(s[0])
+                self.save_data()
         tk.Button(bar, text="Editar…", command=edit).pack(side="left")
+        tk.Button(bar, text="Quitar variable", command=remove).pack(side="left", padx=(6, 0))
         tk.Button(bar, text="Guardar Ans aquí", command=store_ans).pack(side="left", padx=6)
         tk.Button(bar, text="Todas a cero", command=zero).pack(side="left")
         tk.Label(bar, text="Atajo: Ctrl+S y una letra guarda el último resultado.").pack(side="left", padx=10)
@@ -5633,7 +6276,9 @@ class Calc:
             try:
                 for lab, val, unit in run_calc(c, texts, self.deg, self.mem, self.ans):
                     ln = int(float(res.index("end-1c").split(".")[0]))
-                    if isinstance(val, str):
+                    if isinstance(val, Swatches):
+                        self.swatch_row(res, lab, val)
+                    elif isinstance(val, str):
                         res.insert("end", f"{lab:<42}{val}\n")
                     else:
                         raw = ""
@@ -5712,6 +6357,302 @@ class Calc:
         tree.selection_set(f"c{target}")
         tree.see(f"c{target}")
         select()
+
+    def swatch_row(self, res, lab, sw):
+        t = self.th
+        res.insert("end", f"{lab:<42}")
+        res.insert("end", str(sw) + "\n", ("swhid",))
+        res.tag_configure("swhid", elide=True)
+        res.insert("end", "  ")
+        for nm in sw:
+            fr = tk.Frame(res, bg=t["disp"])
+            fr._keep = True
+            tk.Label(fr, text=nm, font=("Helvetica", 8), bg=t["disp"], fg=t["fg"]).pack()
+            hx = BAND_HEX.get(nm)
+            box = tk.Frame(fr, width=48, height=24, bg=hx or t["disp"], highlightthickness=1, highlightbackground=t["fg"] if hx else t["mute"])
+            box.pack_propagate(False)
+            box.pack(pady=(2, 4))
+            if not hx:
+                tk.Label(box, text="sin banda", font=("Helvetica", 7), bg=t["disp"], fg=t["mute"]).pack(expand=True)
+            res.window_create("end", window=fr, padx=4)
+        res.insert("end", "\n")
+
+    def info_src(self):
+        if self.err:
+            return None
+        s = None
+        if self.hent:
+            s = pre(self.hent.get("s", ""))
+        elif self.last is not None and self.fresh:
+            s = getattr(self, "last_src", None)
+        if not s:
+            return None
+        return dict(src=s, mem=dict(self.mem), ans=getattr(self, "last_ans", self.ans))
+
+    def open_palette(self):
+        w = self.win("Paleta de comandos", "660x430")
+        t = self.th
+        items = [(c["name"], "Calculadora", lambda n=c["name"]: self.open_calcs(n)) for c in CALCS]
+        for line in FUNCDOC.splitlines():
+            names, desc = line.split(" | ", 1)
+            for nm in names.split():
+                key = re.sub(r"\(.*$", "", nm)
+                if key in NAMES or key in NODEDEF or key in FUNCS:
+                    items.append((f"{key}  —  {desc}", "Función", lambda k=key: (self.begin(), self.ed.named(k), self.draw(), self.root.focus_force())))
+        for sec, lst in CONSTS:
+            for k in lst:
+                items.append((f"{k[1]}{('_' + k[2]) if k[2] else ''}  {k[3]}", "Constante", lambda key=k[0]: self.insert_const(key)))
+        for lab, a in (("Cambiar de tema", "THEME"), ("Alternar grados / radianes", "DEG"), ("Alternar exacto / decimal", "SD"), ("Siguiente formato de salida", "FMT"),
+                       ("Historial", "HIST"), ("Gráficos", "GRAPH"), ("Información del resultado", "INFO"), ("Variables", "VARS"), ("Funciones personalizadas", "FUNCS"),
+                       ("Configuración", "SETTINGS"), ("Bode / Laplace", "BODE"), ("Constantes", "CONST"), ("Calculadoras", "CALCS"), ("Borrar todo", "AC"), ("Ayuda", "HELP")):
+            items.append((lab, "Acción", lambda a=a: ((self.show_help() if a == "HELP" else self.run(a)), self.draw())))
+        for n in self.themes():
+            items.append((n, "Tema", lambda n=n: self.apply_theme(n, True)))
+        for n in list(self.mem):
+            items.append((f"{n} = {str(self.mem[n])[:30]}", "Variable", lambda n=n: (self.begin(), [self.ed.type(c) for c in n], self.draw())))
+        keyed = [(fold(f"{txt} {cat}"), txt, cat, act) for txt, cat, act in items]
+        ent = tk.Entry(w, font=("Helvetica", 14))
+        ent.pack(fill="x", padx=10, pady=(10, 4))
+        lb = tk.Listbox(w, font=("Courier", 11), activestyle="none")
+        lb.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        shown = []
+
+        def fill(*_):
+            q = fold(ent.get()).split()
+            hits = []
+            for k, txt, cat, act in keyed:
+                if all(tok in k for tok in q):
+                    hits.append((min([k.find(tok) for tok in q] or [0]), len(txt), txt, cat, act))
+            hits.sort(key=lambda h: h[:2])
+            shown[:] = hits[:40]
+            lb.delete(0, "end")
+            for h in shown:
+                lb.insert("end", f"{h[3]:<12} {h[2][:90]}")
+            if shown:
+                lb.selection_set(0)
+
+        def go(_=None):
+            sel = lb.curselection()
+            if not sel:
+                return
+            act = shown[sel[0]][4]
+            w.destroy()
+            self.root.after(90, act)
+
+        def mv(d):
+            sel = lb.curselection()
+            i = max(0, min(len(shown) - 1, (sel[0] if sel else 0) + d))
+            lb.selection_clear(0, "end")
+            lb.selection_set(i)
+            lb.see(i)
+            return "break"
+        ent.bind("<KeyRelease>", fill)
+        ent.bind("<Return>", go)
+        ent.bind("<Down>", lambda e: mv(1))
+        ent.bind("<Up>", lambda e: mv(-1))
+        lb.bind("<Double-Button-1>", go)
+        lb.bind("<Return>", go)
+        fill()
+        self.finish(w)
+        ent.focus_set()
+
+    def open_bode(self):
+        w = self.win("Bode / Laplace", "1100x800")
+        w.columnconfigure(0, weight=1)
+        w.rowconfigure(2, weight=1)
+        S = sp.Symbol("s")
+        ST = dict(pe={}, job=None, expr=None, fn=None, params=[])
+        vH, vf1, vf2, vstep = tk.StringVar(value="1/(1+s*R*C)"), tk.StringVar(value="10"), tk.StringVar(value="1M"), tk.BooleanVar(value=True)
+        top = tk.Frame(w)
+        top.grid(row=0, column=0, sticky="we", padx=8, pady=(8, 2))
+        top.columnconfigure(1, weight=1)
+        tk.Label(top, text="H(s) =").grid(row=0, column=0)
+        eH = tk.Entry(top, textvariable=vH, font=("Courier", 13))
+        eH.grid(row=0, column=1, sticky="we", padx=4)
+        opt = tk.Frame(w)
+        opt.grid(row=1, column=0, sticky="we", padx=8, pady=2)
+        pf = tk.Frame(opt)
+        fig = Figure(figsize=(9, 5.5), dpi=100)
+        cv = FigureCanvasTkAgg(fig, master=w)
+        cv.get_tk_widget().grid(row=2, column=0, sticky="nsew", padx=8)
+        tb = NavigationToolbar2Tk(cv, w, pack_toolbar=False)
+        tb._keep = True
+        tb.grid(row=3, column=0, sticky="we", padx=8)
+        notes = tk.Text(w, height=7, font=("Courier", 10), wrap="word", state="disabled")
+        notes.grid(row=4, column=0, sticky="we", padx=8, pady=(2, 8))
+
+        def num(txt, d=0.0):
+            try:
+                t_ = rkm_text(pre(txt.strip()))
+                return float(sp.N(parse_expr(t_ + ")" * max(0, t_.count("(") - t_.count(")")), local_dict=make_env(False, {}, 0), transformations=TRANS)))
+            except Exception:
+                return d
+
+        def say(lines, err=False):
+            notes.configure(state="normal", fg=self.th["err"] if err else self.th["fg"])
+            notes.delete("1.0", "end")
+            notes.insert("end", "\n".join(lines))
+            notes.configure(state="disabled")
+
+        def parse():
+            t_ = rkm_text(pre(vH.get()))
+            t_ += ")" * max(0, t_.count("(") - t_.count(")"))
+            e = parse_expr(t_, local_dict=make_env(False, {}, 0), transformations=TRANS)
+            if not isinstance(e, sp.Expr):
+                raise ValueError("no es una función de s")
+            return e
+
+        def sync_params(names):
+            if names == ST["params"]:
+                return
+            ST["params"] = names
+            for c in pf.winfo_children():
+                c.destroy()
+            pdef = {"R": "1k", "C": "100n", "L": "10m", "w0": "6283", "Q": "0.707", "K": "1", "p": "100"}
+            ST["pe"] = {n: ST["pe"].get(n) or tk.StringVar(value=pdef.get(n, "1")) for n in names}
+            for n in names:
+                tk.Label(pf, text=f"{n} =").pack(side="left", padx=(8, 2))
+                e = tk.Entry(pf, textvariable=ST["pe"][n], width=9)
+                e.pack(side="left")
+                e.bind("<Return>", lambda ev: plot())
+                ST["pe"][n].trace_add("write", lambda *_: later())
+            self.recolor(pf)
+
+        def later():
+            if ST["job"]:
+                w.after_cancel(ST["job"])
+            ST["job"] = w.after(500, plot)
+
+        def plot(*_):
+            ST["job"] = None
+            if not w.winfo_exists():
+                return
+            t = self.th
+            try:
+                e = parse()
+            except Exception as ex:
+                say([f"No pude interpretar H(s): {str(ex)[:80]}"], True)
+                return
+            names = sorted(str(x) for x in e.free_symbols if x != S)
+            sync_params(names)
+            pv = {sp.Symbol(n): num(ST["pe"][n].get(), 1.0) for n in names}
+            ev = e.subs(pv)
+            f1, f2 = max(num(vf1.get(), 1.0), 1e-9), max(num(vf2.get(), 1e5), 1e-9)
+            if not f2 > f1:
+                f1, f2 = 1.0, 1e5
+            f = np.logspace(np.log10(f1), np.log10(f2), 1500)
+            fn = sp.lambdify(S, ev, "numpy")
+            with np.errstate(all="ignore"):
+                H = np.asarray(fn(1j * 2 * np.pi * f) * np.ones_like(f), dtype=complex)
+            mag = 20 * np.log10(np.maximum(np.abs(H), 1e-30))
+            ph = np.unwrap(np.angle(H)) * 180 / np.pi
+            fig.clear()
+            fig.patch.set_facecolor(t["bg"])
+            step = vstep.get()
+            gs = fig.add_gridspec(2, 2 if step else 1, wspace=0.28, hspace=0.12)
+            a1 = fig.add_subplot(gs[0, 0])
+            a2 = fig.add_subplot(gs[1, 0], sharex=a1)
+            axes = [a1, a2]
+            for ax in axes:
+                ax.set_facecolor(t["disp"])
+                ax.tick_params(colors=t["fg"], labelcolor=t["fg"], labelsize=9)
+                for s_ in ax.spines.values():
+                    s_.set_color(t["mute"])
+                ax.grid(True, which="both", color=t["mute"], alpha=0.3)
+                ax.set_xscale("log")
+            a1.plot(f, mag, color="#4cc9f0", lw=2)
+            a2.plot(f, ph, color="#ff9f0a", lw=2)
+            a1.set_ylabel("|H| (dB)", color=t["fg"])
+            a2.set_ylabel("fase (°)", color=t["fg"])
+            a2.set_xlabel("frecuencia (Hz)", color=t["fg"])
+            a1.tick_params(labelbottom=False)
+            lines = []
+            ok = np.isfinite(mag)
+            if ok.any():
+                ref = np.nanmax(mag)
+                for lvl, col, nm in ((ref - 3, "#ff453a", f"−3 dB (a {ref - 3:.2f} dB)"), (0.0, "#7ae582", "0 dB")):
+                    idx = np.where(ok[:-1] & ok[1:] & ((mag[:-1] - lvl) * (mag[1:] - lvl) < 0))[0]
+                    xs = []
+                    for i in idx[:4]:
+                        lf = np.log10(f[i]) + (lvl - mag[i]) / (mag[i + 1] - mag[i]) * (np.log10(f[i + 1]) - np.log10(f[i]))
+                        xs.append(10 ** lf)
+                        a1.axvline(10 ** lf, color=col, ls="--", lw=1)
+                        a2.axvline(10 ** lf, color=col, ls="--", lw=1)
+                    if xs:
+                        lines.append(f"Cruces por {nm}: " + ", ".join(eng(x, "Hz") for x in xs))
+                        if nm == "0 dB":
+                            pm = [180 + float(np.interp(np.log10(x), np.log10(f), ph)) for x in xs]
+                            lines.append("Margen de fase en esos cruces (si H es ganancia de lazo abierto): " + ", ".join(f"{p:.1f}°" for p in pm))
+                lines.insert(0, f"Ganancia: {mag[0]:.2f} dB en {eng(f[0], 'Hz')}  ·  máxima {ref:.2f} dB  ·  {mag[-1]:.2f} dB en {eng(f[-1], 'Hz')}")
+            try:
+                n_, d_ = sp.fraction(sp.together(ev))
+                pn = [float(c) for c in sp.Poly(sp.expand(n_), S).all_coeffs()]
+                pd = [float(c) for c in sp.Poly(sp.expand(d_), S).all_coeffs()]
+                zs, ps = (np.roots(pn) if len(pn) > 1 else np.array([])), (np.roots(pd) if len(pd) > 1 else np.array([]))
+
+                def fmt(z):
+                    z = complex(z)
+                    s_ = f"{z.real:.5g}" + (f" {'+' if z.imag >= 0 else '−'} j{abs(z.imag):.5g}" if abs(z.imag) > 1e-9 * (1 + abs(z.real)) else "")
+                    w0 = abs(z)
+                    return s_ + f"   (f = {eng(w0 / (2 * np.pi), 'Hz')}" + (f", ζ = {-z.real / w0:.3g}" if w0 > 0 and abs(z.imag) > 1e-9 else "") + ")"
+                lines.append("Polos: " + ("   ·   ".join(fmt(p) for p in ps) if len(ps) else "ninguno"))
+                lines.append("Ceros: " + ("   ·   ".join(fmt(z) for z in zs) if len(zs) else "ninguno"))
+                if len(ps):
+                    lines.append("Estabilidad: " + ("estable (todos los polos con parte real < 0)" if np.all(ps.real < -1e-12) else "NO estable o al límite (hay polos con parte real ≥ 0)"))
+                if step:
+                    a3 = fig.add_subplot(gs[:, 1])
+                    a3.set_facecolor(t["disp"])
+                    a3.tick_params(colors=t["fg"], labelcolor=t["fg"], labelsize=9)
+                    for s_ in a3.spines.values():
+                        s_.set_color(t["mute"])
+                    a3.grid(True, color=t["mute"], alpha=0.3)
+                    r = tf_step(pn, pd)
+                    if r is not None:
+                        a3.plot(r[0], r[1], color="#bd93f9", lw=2)
+                        a3.axhline(r[1][-1], color=t["mute"], ls=":", lw=1)
+                        if len(ps) and not np.all(ps.real < -1e-12):
+                            lines.append("Escalón: no converge (hay un integrador o el sistema es inestable); se muestra una ventana de tiempo orientativa")
+                        else:
+                            lines.append(f"Escalón: valor final ≈ {r[1][-1]:.5g}, máximo {np.nanmax(r[1]):.5g}" + (f" (sobrepico {(np.nanmax(r[1]) / r[1][-1] - 1) * 100:.1f} %)" if abs(r[1][-1]) > 1e-12 and np.nanmax(r[1]) > r[1][-1] * 1.001 else ""))
+                    a3.set_title("respuesta al escalón", color=t["fg"], fontsize=10)
+                    a3.set_xlabel("tiempo (s)", color=t["fg"])
+            except Exception as ex:
+                lines.append(f"(polos y ceros no disponibles: {str(ex)[:60]})")
+            say(lines)
+            cv.draw_idle()
+
+        def preset(txt):
+            vH.set(txt)
+            plot()
+
+        def popup():
+            t = self.th
+            m = tk.Menu(w, tearoff=0, bg=t["disp"], fg=t["fg"], activebackground=t["op"], activeforeground=t["opfg"])
+            for nm, h in (("RC pasa-bajos", "1/(1+s*R*C)"), ("RC pasa-altos", "s*R*C/(1+s*R*C)"), ("RLC serie, salida en C", "1/(1+s*R*C+s^2*L*C)"),
+                          ("Sallen-Key 2º orden", "1/(1+1.414*s/w0+(s/w0)^2)"), ("Integrador", "1/(s*R*C)"), ("Lazo con integrador y un polo", "K/(s*(1+s/p))"),
+                          ("Pasa-banda", "s*R*C/(1+s*R*C+s^2*L*C)"), ("Notch (rechaza-banda)", "(1+s^2/w0^2)/(1+s/(Q*w0)+s^2/w0^2)")):
+                m.add_command(label=f"{nm}:  {h}", command=lambda h=h: preset(h))
+            m.tk_popup(bex.winfo_rootx(), bex.winfo_rooty() + bex.winfo_height())
+        tk.Label(opt, text="f mín:").pack(side="left", padx=(2, 2))
+        for v in (vf1,):
+            e = tk.Entry(opt, textvariable=v, width=8)
+            e.pack(side="left")
+            e.bind("<Return>", plot)
+        tk.Label(opt, text="f máx:").pack(side="left", padx=(8, 2))
+        e = tk.Entry(opt, textvariable=vf2, width=8)
+        e.pack(side="left")
+        e.bind("<Return>", plot)
+        tk.Label(opt, text="Hz").pack(side="left", padx=(2, 8))
+        tk.Checkbutton(opt, text="Escalón", variable=vstep, command=plot).pack(side="left")
+        tk.Button(opt, text="Graficar", command=plot).pack(side="left", padx=6)
+        bex = tk.Button(opt, text="Ejemplos ▾", command=popup)
+        bex.pack(side="left", padx=2)
+        pf.pack(side="left", padx=8)
+        eH.bind("<Return>", plot)
+        vH.trace_add("write", lambda *_: later())
+        self.finish(w)
+        self.skins[-1] = (w, plot)
+        plot()
 
     def open_settings(self, tab=None):
         w = self.win("Configuración", "600x560")
@@ -6374,6 +7315,15 @@ class Calc:
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and not os.environ.get("CW_NODPI"):
+        try:
+            import ctypes
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
     r = tk.Tk()
     Calc(r)
     r.mainloop()
