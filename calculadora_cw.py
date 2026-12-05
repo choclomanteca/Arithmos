@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Calculadora científica estilo Casio fx-991CW  (v5)
+"""Arithmos - Calculadora científica
 
 Requisitos: Python 3.8+ con tkinter. Las demás librerías (sympy, numpy, matplotlib, pillow) se instalan solas
-la primera vez que se ejecuta (necesita internet). Se ejecuta con:  python calculadora_cw_v5.py
+la primera vez que se ejecuta (necesita internet). Se ejecuta con:  python Arithmos.py
 Atajos: Ctrl+K constantes · Ctrl+E calculadoras · Ctrl+G gráficos · Ctrl+H historial · Ctrl+M variables
         Ctrl+F funciones · Ctrl+T tema · Ctrl+R DEG/RAD · Ctrl+D S⇔D · Ctrl+N formato de salida
         Ctrl+Z/Y deshacer/rehacer · Ctrl+C/V copiar/pegar · Ctrl+, configuración · F1 ayuda
@@ -27,7 +27,7 @@ def _asegurar_librerias():
     import time
     req = (("sympy", "sympy"), ("numpy", "numpy"), ("matplotlib", "matplotlib"), ("PIL", "pillow"))
     faltan = [pk for mod, pk in req if importlib.util.find_spec(mod) is None]
-    forzar_venv = os.environ.get("CW_FORCE_VENV") == "1"          # solo para pruebas
+    forzar_venv = os.environ.get("ARITHMO_FORCE_VENV") == "1"          # solo para pruebas
     if not faltan and not forzar_venv:
         return
     if sys.version_info < (3, 8):
@@ -53,18 +53,18 @@ def _asegurar_librerias():
               "Después volvé a ejecutar este archivo.")
     base = (os.environ.get("APPDATA") or os.path.expanduser("~")) if os.name == "nt" else (
         os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin" else (os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")))
-    venv = os.path.join(base, "CalculadoraCW", "venv")
+    venv = os.path.join(base, "Arithmos", "venv")
     vpy = os.path.join(venv, "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
 
     def reejecutar(py):
-        env = dict(os.environ, CW_BOOT="1")
-        env.pop("CW_FORCE_VENV", None)
+        env = dict(os.environ, ARITHMO_BOOT="1")
+        env.pop("ARITHMO_FORCE_VENV", None)
         if os.name == "nt":
             sys.exit(subprocess.call([py, os.path.abspath(__file__)] + sys.argv[1:], env=env))
         os.execve(py, [py, os.path.abspath(__file__)] + sys.argv[1:], env)
 
     # ¿ya hay un entorno propio con todo instalado de una vez anterior?
-    if os.path.exists(vpy) and not os.environ.get("CW_BOOT"):
+    if os.path.exists(vpy) and not os.environ.get("ARITHMO_BOOT"):
         try:
             if subprocess.call([vpy, "-c", "import sympy, numpy, matplotlib, PIL, tkinter"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
                 reejecutar(vpy)
@@ -78,7 +78,7 @@ def _asegurar_librerias():
                 import tkinter as tk
                 from tkinter import ttk
                 self.root = tk.Tk()
-                self.root.title("Calculadora CW — primera ejecución")
+                self.root.title("Arithmos — primera ejecución")
                 self.root.geometry("540x170")
                 self.root.resizable(False, False)
                 tk.Label(self.root, text="Preparando la calculadora", font=("Helvetica", 13, "bold")).pack(pady=(14, 2))
@@ -3880,7 +3880,7 @@ def cfg_dir():
         base = os.path.expanduser("~/Library/Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    p = os.path.join(base, "CalculadoraCW")
+    p = os.path.join(base, "Arithmos")
     try:
         os.makedirs(p, exist_ok=True)
     except Exception:
@@ -4119,7 +4119,7 @@ CONFIGURACIÓN (Ctrl+,)
   Datos: borrar historial, variables o funciones; formatear todo (borra todo lo guardado, incluido lo desbloqueado)
 
 DÓNDE SE GUARDA TODO
-  Windows: %APPDATA%\\CalculadoraCW · macOS: ~/Library/Application Support/CalculadoraCW · Linux: ~/.config/CalculadoraCW
+  Windows: %APPDATA%\\Arithmos · macOS: ~/Library/Application Support/Arithmos · Linux: ~/.config/Arithmos
   config.json (apariencia y ajustes) y data.json (historial, variables y funciones). Se guardan solos.
 
 MODO ANGULAR
@@ -4461,7 +4461,7 @@ def load_val(s):
 class Calc:
     def __init__(self, root):
         self.root = root
-        root.title("Calculadora CW")
+        root.title("Arithmos")
         self.set = load_settings()
         data = load_json(DATA_FILE) or {}
         self.funcs = data.get("funcs", {})
@@ -7349,7 +7349,7 @@ class Calc:
 
 
 if __name__ == "__main__":
-    if os.name == "nt" and not os.environ.get("CW_NODPI"):
+    if os.name == "nt" and not os.environ.get("ARITHMO_NODPI"):
         try:
             import ctypes
             try:
