@@ -81,7 +81,7 @@ def _asegurar_librerias():
                 self.root.title("Arithmos — primera ejecución")
                 self.root.geometry("540x170")
                 self.root.resizable(False, False)
-                tk.Label(self.root, text="Preparando la calculadora", font=("Helvetica", 13, "bold")).pack(pady=(14, 2))
+                tk.Label(self.root, text="Preparando Arithmos", font=("Helvetica", 13, "bold")).pack(pady=(14, 2))
                 self.l1 = tk.Label(self.root, text="", wraplength=500)
                 self.l1.pack()
                 self.l2 = tk.Label(self.root, text="", font=("Courier", 8), fg="#666", wraplength=510)
@@ -2763,6 +2763,26 @@ def _twos(v):
             row("Rango con signo", f"{-(2 ** (n - 1))} … {2 ** (n - 1) - 1}")]
 
 
+PLUGIN_ERRORS = []
+
+
+def load_plugins():
+    """Ejecuta los .py de <datos de Arithmos>/plugins con acceso a @calc, N_, O_, C_, T_, row, eng, nearest…"""
+    d = os.path.join(cfg_dir(), "plugins")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".py") and not n.startswith("_"))
+    except Exception:
+        return
+    for n in names:
+        try:
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                exec(compile(f.read(), os.path.join(d, n), "exec"), globals())
+        except Exception as ex:
+            PLUGIN_ERRORS.append(f"{n}: {type(ex).__name__}: {ex}")
+
+
+
+
 CALC_CATS = []
 for _c in CALCS:
     if _c["cat"] not in CALC_CATS:
@@ -3873,6 +3893,71 @@ SUG = ("style", "deco", "kfont", "dfont")
 KONAMI = ["up", "up", "down", "down", "left", "right", "left", "right", "b", "a"]
 
 
+# ------------------------------------------------ v8: Arithmos ---
+def arithmos_root():
+    """(carpeta base de configuración del sistema, carpeta de Arithmos)."""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return base, os.path.join(base, "Arithmos")
+
+
+class CalcCancel(Exception):
+    pass
+
+
+class _Kill(BaseException):
+    """Se inyecta en el hilo de cálculo: hereda de BaseException para que SymPy no la atrape."""
+
+
+def _kill_thread(th):
+    try:
+        import ctypes
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident), ctypes.py_object(_Kill))
+    except Exception:
+        pass
+
+
+def run_cancelable(fn, secs=8.0, tick=None):
+    """Como run_limited, pero tick(segundos) puede devolver True para cancelar; el hilo se detiene de verdad."""
+    import time
+    box = {}
+
+    def w():
+        try:
+            box["v"] = fn()
+        except BaseException as e:
+            box["e"] = e
+    th = threading.Thread(target=w, daemon=True)
+    th.start()
+    t0 = time.time()
+    while th.is_alive():
+        th.join(0.03)
+        dt = time.time() - t0
+        if tick and tick(dt):
+            _kill_thread(th)
+            th.join(0.3)
+            raise CalcCancel("cancelado")
+        if dt > secs:
+            _kill_thread(th)
+            th.join(0.3)
+            raise TimeoutError("timeout")
+    if "e" in box:
+        if isinstance(box["e"], _Kill):
+            raise CalcCancel("cancelado")
+        raise box["e"]
+    return box["v"]
+
+
+def _tex(s):
+    m = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}",
+         "~": r"\textasciitilde{}", "^": r"\^{}"}
+    return "".join(m.get(c, c) for c in s)
+
+
 def cfg_dir():
     if os.name == "nt":
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -3880,9 +3965,22 @@ def cfg_dir():
         base = os.path.expanduser("~/Library/Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    p = os.path.join(base, "Arithmos")
+    root = os.path.join(base, "Arithmos")
+    old = os.path.join(base, "CalculadoraCW")
+    p = root
+    try:
+        with open(os.path.join(root, "ubicacion.txt"), encoding="utf-8") as f:
+            alt = f.read().strip()
+        if alt and os.path.isdir(alt):
+            p = alt
+    except Exception:
+        pass
     try:
         os.makedirs(p, exist_ok=True)
+        for src_dir in (root, old):
+            for n in ("config.json", "data.json"):
+                if src_dir != p and not os.path.exists(os.path.join(p, n)) and os.path.exists(os.path.join(src_dir, n)):
+                    shutil.copy2(os.path.join(src_dir, n), os.path.join(p, n))
     except Exception:
         pass
     return p
@@ -3896,7 +3994,7 @@ DEFAULTS = dict(theme="Oscuro", style="Redondeado", deco="Ninguna", kfont="Sans"
                 res_align="Derecha", disp_scale=100, disp_h=0, cursor_blink=True, cursor_ms=530, cursor_w=2, key_gap=5,
                 key_radius=26, key_font=100, opacity=100, topmost=False, deg=True, auto_exit_pow=False, confirm=True,
                 show_shift=True, hover=True, hist_max=200, last_calc="")
-
+load_plugins()
 
 def load_json(path):
     try:
@@ -4119,8 +4217,12 @@ CONFIGURACIÓN (Ctrl+,)
   Datos: borrar historial, variables o funciones; formatear todo (borra todo lo guardado, incluido lo desbloqueado)
 
 DÓNDE SE GUARDA TODO
-  Windows: %APPDATA%\\Arithmos · macOS: ~/Library/Application Support/Arithmos · Linux: ~/.config/Arithmos
+  Windows: %APPDATA%\\Arithmos · macOS: ~/Library/Application Support/Arithmos · Linux: ~/.config/Arithmos (se cambia en Configuración → Datos)
   config.json (apariencia y ajustes) y data.json (historial, variables y funciones). Se guardan solos.
+
+PLUGINS
+  Cualquier archivo .py que pongas en la carpeta plugins de Arithmos (junto a la carpeta de datos) se carga al iniciar.
+  Puede agregar calculadoras con @calc, N_, O_, C_, T_ y row (mirá plugin_ejemplo.py). Si uno falla, Arithmos avisa y sigue.
 
 MODO ANGULAR
   DEG (grados) o RAD (radianes) afecta sin, cos, tan, sus inversas, pol, rec, atan2 y los gráficos.
@@ -4532,6 +4634,7 @@ class Calc:
         self.cv.bind("<Button-1>", self.on_cv_click)
         self.ctx = tk.Menu(root, tearoff=0)
         for item in (("Copiar resultado", lambda: self.copy_result("plain")), ("Copiar como LaTeX", lambda: self.copy_result("latex")),
+                         ("Copiar como literal C", lambda: self.copy_as("c")), ("Copiar para Excel (coma)", lambda: self.copy_as("excel")),
                          ("Copiar expresión", self.copy_expr), ("Pegar", self.paste), None, ("Deshacer", self.do_undo), ("Rehacer", self.do_redo),
                          ("Borrar todo (AC)", lambda: (self.run("AC"), self.draw())), None, ("Historial", self.open_hist), ("Calculadoras", self.open_calcs)):
             if item is None:
@@ -4552,6 +4655,8 @@ class Calc:
             self.set["info_open"] = False
             root.after(500, self.toggle_info)
         root.focus_force()
+        if PLUGIN_ERRORS:
+            root.after(900, lambda: self.toast("Plugin con error: " + PLUGIN_ERRORS[0][:70]))
         self.blink()
 
     # ------------------------------------------------------------ ajustes
@@ -4662,6 +4767,8 @@ class Calc:
         em = tk.Menu(menu, tearoff=0)
         for item in (("Deshacer  (Ctrl+Z)", self.do_undo), ("Rehacer  (Ctrl+Y)", self.do_redo), None,
                          ("Copiar resultado  (Ctrl+C)", lambda: self.copy_result("plain")), ("Copiar como LaTeX  (Ctrl+Shift+C)", lambda: self.copy_result("latex")),
+                         ("Copiar como literal C (double)", lambda: self.copy_as("c")), ("Copiar como literal C (float)", lambda: self.copy_as("cf")),
+                         ("Copiar para Python", lambda: self.copy_as("py")), ("Copiar para Excel (coma decimal)", lambda: self.copy_as("excel")),
                          ("Copiar expresión", self.copy_expr), ("Pegar  (Ctrl+V)", self.paste), None, ("Borrar todo  (Esc)", lambda: (self.run("AC"), self.draw()))):
             if item is None:
                 em.add_separator()
@@ -5134,6 +5241,8 @@ class Calc:
 
     def classify(self, ex):
         n = type(ex).__name__
+        if isinstance(ex, CalcCancel):
+            return "Cancelado"
         if isinstance(ex, TimeoutError):
             return "Time ERROR: cálculo demasiado pesado"
         if isinstance(ex, MemoryError):
@@ -5154,7 +5263,7 @@ class Calc:
         try:
             s = pre(row_str(self.ed.root))
             self.last_src, self.last_ans = s, self.ans
-            res, var = run_limited(lambda: evaluate(s, self.deg, self.mem, self.ans), 8.0)
+            res, var = self.compute(lambda: evaluate(s, self.deg, self.mem, self.ans))
             if isinstance(res, sp.Basic) and res.has(sp.zoo, sp.nan):
                 raise ZeroDivisionError("indefinido")
             if var:
@@ -5221,6 +5330,9 @@ class Calc:
         self.toast("Historial borrado")
 
     def press(self, k):
+        if getattr(self, "busy", False):
+            return
+        self.ac_hide()
         a = k[3] if (self.shift and k[3]) else k[2]
         if a != "SHIFT":
             self.shift = False
@@ -5709,6 +5821,8 @@ class Calc:
             self.sused = True
         if ks in ("Control_L", "Control_R", "Alt_L", "Alt_R", "Caps_Lock", "Num_Lock", "Meta_L", "Meta_R", "Super_L", "Super_R", "ISO_Level3_Shift"):
             return
+        if self.busy_key(ks) or self.ac_key(ks):
+            return
         self.seq = (self.seq + [ks.lower()])[-10:]
         if self.seq == KONAMI:
             self.seq = []
@@ -5793,6 +5907,7 @@ class Calc:
         else:
             return
         self.draw()
+        self.ac_update()
 
     def on_key_up(self, e):
         if e.keysym in ("Shift_L", "Shift_R"):
@@ -5953,16 +6068,29 @@ class Calc:
             fill()
 
         def export():
-            path = filedialog.asksaveasfilename(parent=w, defaultextension=".txt", filetypes=[("Texto", "*.txt"), ("CSV", "*.csv")], title="Exportar historial")
+            path = filedialog.asksaveasfilename(parent=w, defaultextension=".txt", filetypes=[("Texto", "*.txt"), ("CSV", "*.csv"), ("Markdown con LaTeX", "*.md"), ("LaTeX", "*.tex")], title="Exportar historial")
             if not path:
                 return
-            csv = path.lower().endswith(".csv")
+            ext = path.lower().rsplit(".", 1)[-1]
             with open(path, "w", encoding="utf-8") as f:
-                if csv:
+                if ext == "tex":
+                    f.write("\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage{amsmath}\n\\begin{document}\n\\section*{Sesión de Arithmos}\n\\begin{itemize}\n")
+                elif ext == "md":
+                    f.write("# Sesión de Arithmos\n\n")
+                elif ext == "csv":
                     f.write("expresion;resultado\n")
                 for e in self.hist:
-                    r = (e["p"].splitlines() or [""])[0]
-                    f.write((f"{e['s']};{r}" if csv else f"{e['s'].replace('**', '^')} = {r}") + "\n")
+                    s_, r_, l_ = e["s"].replace("**", "^"), (e["p"].splitlines() or [""])[0], e.get("l") or ""
+                    if ext == "csv":
+                        f.write(f"{e['s']};{r_}\n")
+                    elif ext == "md":
+                        f.write(f"- `{s_}` = " + (f"${l_}$" if l_ else r_) + "\n")
+                    elif ext == "tex":
+                        f.write(f"\\item \\texttt{{{_tex(s_)}}} $\\Rightarrow$ " + (f"${l_}$" if l_ else _tex(r_)) + "\n")
+                    else:
+                        f.write(f"{s_} = {r_}\n")
+                if ext == "tex":
+                    f.write("\\end{itemize}\n\\end{document}\n")
             self.toast("Historial exportado")
         tk.Button(bar, text="Cargar", command=pick).pack(side="left")
         tk.Button(bar, text="Exportar…", command=export).pack(side="left", padx=6)
@@ -6688,6 +6816,165 @@ class Calc:
         self.skins[-1] = (w, plot)
         plot()
 
+    def busy_key(self, ks):
+        if getattr(self, "busy", False):
+            if ks == "Escape":
+                self._cancel = True
+            return True
+        return False
+
+    def compute(self, fn, secs=8.0):
+        """Calcula sin congelar la ventana: Esc cancela de verdad y pasados `secs` se corta solo."""
+        self.busy, self._cancel = True, False
+        shown = [False]
+
+        def tick(dt):
+            if dt > 0.35 and not shown[0]:
+                shown[0] = True
+                self.hint.configure(text="Calculando… (Esc cancela)")
+            try:
+                self.root.update()
+            except Exception:
+                pass
+            return self._cancel
+        try:
+            return run_cancelable(fn, secs, tick)
+        finally:
+            self.busy = False
+            if shown[0]:
+                self.hint.configure(text=HINT0)
+
+    # ------------------------------------------------------------ autocompletado
+    def ac_hide(self):
+        a = getattr(self, "_ac", None)
+        if a is not None:
+            try:
+                a["top"].destroy()
+            except Exception:
+                pass
+        self._ac = None
+
+    def ac_prefix(self):
+        r, i = self.ed.row, self.ed.i
+        k = i
+        while k > 0 and isinstance(r.items[k - 1], str) and r.items[k - 1].isalpha():
+            k -= 1
+        return k, "".join(r.items[k:i])
+
+    def ac_update(self):
+        if getattr(self, "busy", False) or self.err or self.fresh:
+            return self.ac_hide()
+        k, pre_ = self.ac_prefix()
+        if len(pre_) < 2:
+            return self.ac_hide()
+        uv = globals().get("UVARS", set())
+        names = sorted({n for n in list(NAMES) + sorted(uv) if n.lower().startswith(pre_.lower()) and n != pre_ and n != "Abs"}, key=lambda n: (len(n), n))[:7]
+        pos = self.view.pos.get((id(self.ed.row), self.ed.i))
+        if not names or not pos:
+            return self.ac_hide()
+        t = self.th
+        a = getattr(self, "_ac", None)
+        if a is None:
+            top = tk.Toplevel(self.root)
+            top.overrideredirect(True)
+            try:
+                top.attributes("-topmost", True)
+            except Exception:
+                pass
+            lb = tk.Listbox(top, font=("Courier", 11), activestyle="none", bg=t["disp"], fg=t["fg"], selectbackground=t["op"], selectforeground=t["opfg"],
+                            highlightthickness=1, highlightbackground=t["mute"], relief="flat", exportselection=False)
+            lb.pack()
+            lb.bind("<ButtonRelease-1>", lambda e: (self.ac_set(lb.nearest(e.y)), self.ac_accept()))
+            a = self._ac = dict(top=top, lb=lb, names=[], sel=0)
+            self.root.after(1, self.root.focus_force)
+        a["names"], a["sel"] = names, 0
+        lb = a["lb"]
+        lb.delete(0, "end")
+        for n in names:
+            d = FDOC.get(n, "") if n in FDOC else ("variable" if n in uv else "")
+            lb.insert("end", f"{n:<10} {d[:46]}")
+        lb.configure(height=len(names), width=max(len(lb.get(i)) for i in range(len(names))))
+        lb.selection_clear(0, "end")
+        lb.selection_set(0)
+        x = self.cv.winfo_rootx() + pos[0] + self.view.off
+        y = self.cv.winfo_rooty() + pos[1] + pos[3] + 6
+        a["top"].geometry(f"+{int(x)}+{int(y)}")
+
+    def ac_set(self, i):
+        a = getattr(self, "_ac", None)
+        if a:
+            a["sel"] = max(0, min(len(a["names"]) - 1, i))
+            a["lb"].selection_clear(0, "end")
+            a["lb"].selection_set(a["sel"])
+            a["lb"].see(a["sel"])
+
+    def ac_key(self, ks):
+        a = getattr(self, "_ac", None)
+        if not a:
+            return False
+        if ks in ("Up", "Down"):
+            self.ac_set(a["sel"] + (1 if ks == "Down" else -1))
+            return True
+        if ks == "Tab":
+            self.ac_accept()
+            return True
+        if ks == "Escape":
+            self.ac_hide()
+            return True
+        return False
+
+    def ac_accept(self):
+        a = getattr(self, "_ac", None)
+        if not a:
+            return
+        name = a["names"][a["sel"]]
+        k, _ = self.ac_prefix()
+        ed = self.ed
+        self.push_undo()
+        del ed.row.items[k:ed.i]
+        ed.i = k
+        if name in globals().get("UVARS", set()):
+            for ch in name:
+                ed.put(ch)
+        else:
+            ed.named(name)
+        self.ac_hide()
+        self.draw()
+        self.root.focus_force()
+
+    # ------------------------------------------------------------ copiar en más formatos
+    def copy_as(self, kind):
+        v = self.info_value()
+        try:
+            x = float(sp.N(v)) if v is not None else None
+        except Exception:
+            x = None
+        if x is None or not math.isfinite(x):
+            self.toast("No hay un resultado numérico para copiar")
+            return
+        s = f"{x:.15g}"
+        lit = lambda t: t if any(c in t for c in ".eE") else t + ".0"
+        out = {"py": repr(x), "c": lit(s), "cf": lit(f"{x:.9g}") + "f", "excel": s.replace(".", ",")}[kind]
+        self.copy_text(out, "Copiado")
+
+    def change_data_dir(self):
+        from tkinter import filedialog, messagebox
+        d = filedialog.askdirectory(parent=self.root, title="Carpeta para los datos de Arithmos (historial, variables, ajustes)")
+        if not d:
+            return
+        try:
+            for n in ("config.json", "data.json"):
+                src = os.path.join(os.path.dirname(CFG_FILE), n)
+                if os.path.exists(src) and not os.path.exists(os.path.join(d, n)):
+                    shutil.copy2(src, os.path.join(d, n))
+            root = arithmos_root()[1]
+            os.makedirs(root, exist_ok=True)
+            with open(os.path.join(root, "ubicacion.txt"), "w", encoding="utf-8") as f:
+                f.write(d)
+            messagebox.showinfo("Arithmos", f"Listo. Se usará la carpeta:\n{d}\n\nCerrá y volvé a abrir Arithmos para que tome el cambio.", parent=self.root)
+        except Exception as ex:
+            messagebox.showerror("Arithmos", f"No pude cambiar la carpeta: {ex}", parent=self.root)
+
     def open_settings(self, tab=None):
         w = self.win("Configuración", "600x560")
         nb = ttk.Notebook(w)
@@ -6759,6 +7046,7 @@ class Calc:
         tk.Label(f, text=f"Carpeta de datos:\n{os.path.dirname(CFG_FILE)}", justify="left", anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=10)
         for r_, (lab, cmd) in enumerate((("Borrar historial", self.clear_hist),
                                         ("Poner variables a cero", lambda: (self.mem.update({v: sp.Integer(0) for v in VARS}), self.save_data())),
+                                        ("Cambiar carpeta de datos…", self.change_data_dir),
                                         ("Formatear TODO (borra lo guardado)", self.format_all)), start=1):
             tk.Button(f, text=lab, command=cmd).grid(row=r_, column=0, sticky="w", padx=10, pady=6)
         self.finish(w)
