@@ -905,6 +905,128 @@ def shade(c, f):
 
 
 # ------------------------------------------------------- modelo del editor ---
+# ------------------------------------------------ v11: paréntesis libres, coma decimal, separadores ---
+DEC = {"comma": False, "sep": ","}        # coma como separador decimal (entrada) y separador de argumentos ("," o ";")
+PCFG = {"free": True, "auto": True}       # paréntesis libres como en VS Code, con cierre automático
+
+
+def dec_sep():
+    """Carácter que separa argumentos al escribir: con coma decimal es siempre ';'."""
+    return ";" if (DEC["comma"] or DEC["sep"] == ";") else ","
+
+
+def _dec_items(items):
+    """Ítems del editor → ítems con la notación del motor: decimal '.', separador ','."""
+    if DEC["comma"]:
+        return [("." if x == "," else "," if x == ";" else x) if isinstance(x, str) else x for x in items]
+    if ";" in items:
+        return [("," if x == ";" else x) if isinstance(x, str) else x for x in items]
+    return items
+
+
+def _dec_text(t):
+    """Texto escrito a mano (campos de calculadoras, gráficos…) → notación del motor."""
+    if DEC["comma"]:
+        return t.replace(",", ".").replace(";", ",")
+    if re.fullmatch(r"[-+]?\d+,\d+", t):
+        return t.replace(",", ".")
+    return t.replace(";", ",")
+
+
+def _pre_in(s):
+    return pre(_dec_text(s))
+
+
+# ------------------------------------------------ v13: moverse y borrar por términos también en los campos de texto ---
+def _term_edge(s, i, d):
+    """Posición (en el texto s) del borde del término que hay desde i hacia d (-1 atrás, 1 adelante).
+    Término = nombre/número (letras, dígitos, . _), grupo entre paréntesis, o un solo signo. Los espacios se saltean."""
+    isw = lambda c: c.isalnum() or c in "._"
+    n = len(s)
+    if d < 0:
+        j = i
+        while j > 0 and s[j - 1] == " ":
+            j -= 1
+        if j == 0:
+            return 0
+        if s[j - 1] == ")":
+            depth = 0
+            for k in range(j - 1, -1, -1):
+                depth += (s[k] == ")") - (s[k] == "(")
+                if depth == 0:
+                    return k
+            return j - 1
+        if isw(s[j - 1]):
+            while j > 0 and isw(s[j - 1]):
+                j -= 1
+            return j
+        return j - 1
+    j = i
+    while j < n and s[j] == " ":
+        j += 1
+    if j >= n:
+        return n
+    if s[j] == "(":
+        depth = 0
+        for k in range(j, n):
+            depth += (s[k] == "(") - (s[k] == ")")
+            if depth == 0:
+                return k + 1
+        return j + 1
+    if isw(s[j]):
+        while j < n and isw(s[j]):
+            j += 1
+        return j
+    return j + 1
+
+
+def install_entry_qol(root):
+    """Atajos de edición para TODOS los campos de texto (calculadoras, Gráficos, Bode, Espectro…): Ctrl+Retroceso / Ctrl+Supr borran un término,
+    Ctrl+← / Ctrl+→ saltan de a términos y Ctrl+A selecciona todo."""
+    def ok(w):
+        return str(w.cget("state")) == "normal"
+
+    def bs(e):
+        w = e.widget
+        if not ok(w):
+            return
+        if w.selection_present():
+            w.delete("sel.first", "sel.last")
+        else:
+            i = w.index("insert")
+            w.delete(_term_edge(w.get(), i, -1), i)
+        return "break"
+
+    def dl(e):
+        w = e.widget
+        if not ok(w):
+            return
+        if w.selection_present():
+            w.delete("sel.first", "sel.last")
+        else:
+            i = w.index("insert")
+            w.delete(i, _term_edge(w.get(), i, 1))
+        return "break"
+
+    def mv(e, d):
+        w = e.widget
+        w.selection_clear()
+        w.icursor(_term_edge(w.get(), w.index("insert"), d))
+        return "break"
+
+    def sel_all(e):
+        w = e.widget
+        w.selection_range(0, "end")
+        w.icursor("end")
+        return "break"
+    root.bind_class("Entry", "<Control-BackSpace>", bs)
+    root.bind_class("Entry", "<Control-Delete>", dl)
+    for seq, d in (("<Control-Left>", -1), ("<<PrevWord>>", -1), ("<Control-Right>", 1), ("<<NextWord>>", 1)):    # Tk 8.6 ata Ctrl+flechas a eventos virtuales
+        root.bind_class("Entry", seq, lambda e, d=d: mv(e, d))
+    root.bind_class("Entry", "<Control-a>", sel_all)
+    root.bind_class("Entry", "<Control-A>", sel_all)
+
+
 class Row:
     def __init__(self, parent=None):
         self.items, self.parent = [], parent
@@ -994,10 +1116,49 @@ class Editor:
         if content is None:
             self.enter(nd)
 
+    @staticmethod
+    def operand(it):
+        return isinstance(it, Node) or it.isalnum() or it in ".!%" or (it == "," and DEC["comma"])
+
+    @staticmethod
+    def _group_start(its, p):
+        """its[p] es ')': índice del '(' que lo abre (o p si no tiene par)."""
+        d = 0
+        for k in range(p, -1, -1):
+            if its[k] == ")":
+                d += 1
+            elif its[k] == "(":
+                d -= 1
+                if d == 0:
+                    return k
+        return p
+
+    @staticmethod
+    def _group_end(its, p):
+        """its[p] es '(': índice siguiente al ')' que lo cierra (o p + 1 si no tiene par)."""
+        d = 0
+        for k in range(p, len(its)):
+            if its[k] == "(":
+                d += 1
+            elif its[k] == ")":
+                d -= 1
+                if d == 0:
+                    return k + 1
+        return p + 1
+
     def frac(self):
         r, j = self.row, self.i
-        while j > 0 and self.operand(r.items[j - 1]):
-            j -= 1
+        while j > 0:
+            it = r.items[j - 1]
+            if PCFG["free"] and it == ")":
+                k = self._group_start(r.items, j - 1)
+                if k == j - 1:
+                    break
+                j = k
+            elif self.operand(it):
+                j -= 1
+            else:
+                break
         num = r.items[j:self.i]
         del r.items[j:self.i]
         self.i = j
@@ -1007,15 +1168,16 @@ class Editor:
         self.put(nd)
         self.enter(nd, 1 if num else 0)
 
-    @staticmethod
-    def operand(it):
-        return isinstance(it, Node) or it.isalnum() or it in ".!%"
-
     # -- teclado
     def type(self, ch):
         n_ = self.row.parent
         if self.auto_exit_pow and ch in "+-*×÷" and n_ is not None and n_.kind == "pow" and self.row.items:
             self.leave(1)
+        if DEC["comma"] and ch in ".,":              # con coma decimal, la coma y el punto del teclado escriben la coma decimal
+            self.put(",")
+            return
+        if ch == ";":
+            ch = ","                                  # ';' siempre separa argumentos
         if ch == "(":
             self.lparen()
         elif ch == ")":
@@ -1067,12 +1229,30 @@ class Editor:
                 del r.items[self.i - len(nm):self.i]
                 self.i -= len(nm)
                 return self.named(nm)
+        if PCFG["free"]:                              # paréntesis libre: un carácter más, se puede abrir y cerrar donde sea
+            nxt = r.items[self.i] if self.i < len(r.items) else None
+            self.put("(")
+            if PCFG["auto"] and (nxt is None or (isinstance(nxt, str) and nxt in ")+-*×÷/=,;^|→")):
+                self.put(")")
+                self.i -= 1                           # el cursor queda entre los dos
+            return
         nd = Node("paren", 1)
         self.put(nd)
         self.enter(nd)
 
     def rparen(self):
         r = self.row
+        if PCFG["free"]:
+            its = r.items
+            antes = its[:self.i]
+            depth = antes.count("(") - antes.count(")")
+            sobra = its.count("(") - its.count(")")
+            if depth > 0 and self.i < len(its) and its[self.i] == ")" and sobra <= 0:
+                self.i += 1                           # pisa el ')' que ya estaba (cierre automático)
+                return True
+            if depth > 0 or r.parent is None:
+                self.put(")")                         # se puede cerrar aunque no haya con qué (se marca al calcular)
+                return True
         while r.parent is not None:
             n = r.parent
             if n.kind in GROUPS:
@@ -1086,7 +1266,7 @@ class Editor:
         if n is not None and n.kind in MULTI and self.row is not n.rows[-1]:
             self.leave(1)
         else:
-            self.put(",")
+            self.put(dec_sep())
 
     # -- navegación
     def leave(self, d):
@@ -1150,6 +1330,11 @@ class Editor:
 
     def back(self):
         r, i = self.row, self.i
+        if PCFG["free"] and 0 < i < len(r.items) and r.items[i - 1] == "(" and r.items[i] == ")" \
+                and r.items.count("(") == r.items.count(")"):
+            del r.items[i - 1:i + 1]                  # "(|)" → borra el par entero, como VS Code
+            self.i -= 1
+            return
         if i > 0:
             it = r.items[i - 1]
             if isinstance(it, Node) and it.rows and any(x.items for x in it.rows):
@@ -1167,6 +1352,63 @@ class Editor:
                 self.row, self.i = pr, j
             else:
                 self.leave(-1)
+
+    def del_term(self, d):
+        """Ctrl+Retroceso (d = -1) / Ctrl+Supr (d = 1): borra un término entero: número, nombre, grupo entre paréntesis, fracción…"""
+        r, i = self.row, self.i
+        its = r.items
+        isw = lambda x: isinstance(x, str) and (x.isalnum() or x == "." or (x == "," and DEC["comma"]))
+        if d < 0:
+            if i == 0:
+                return self.back()
+            it = its[i - 1]
+            j = i - 1
+            if it == ")":
+                j = self._group_start(its, i - 1)
+            elif isw(it):
+                while j > 0 and isw(its[j - 1]):
+                    j -= 1
+            del its[j:i]
+            self.i = j
+        else:
+            if i >= len(its):
+                return
+            it = its[i]
+            k = i + 1
+            if it == "(":
+                k = self._group_end(its, i)
+            elif isw(it):
+                while k < len(its) and isw(its[k]):
+                    k += 1
+            del its[i:k]
+
+    def jump_term(self, d):
+        """Ctrl+← (d = -1) / Ctrl+→ (d = 1): salta un término entero (número, nombre, grupo entre paréntesis, fracción…) sin entrar en él."""
+        r, i = self.row, self.i
+        its = r.items
+        isw = lambda x: isinstance(x, str) and (x.isalnum() or x == "." or (x == "," and DEC["comma"]))
+        if d < 0:
+            if i == 0:
+                return self.leave(-1)
+            it = its[i - 1]
+            j = i - 1
+            if it == ")":
+                j = self._group_start(its, i - 1)
+            elif isw(it):
+                while j > 0 and isw(its[j - 1]):
+                    j -= 1
+            self.i = j
+        else:
+            if i >= len(its):
+                return self.leave(1)
+            it = its[i]
+            k = i + 1
+            if it == "(":
+                k = self._group_end(its, i)
+            elif isw(it):
+                while k < len(its) and isw(its[k]):
+                    k += 1
+            self.i = k
 
     def in_solve(self):
         n = self.row.parent
@@ -1197,7 +1439,13 @@ def split_letters(run):
 
 
 def row_str(row):
-    items, out, i = row.items, [], 0
+    s = _row_str0(row)
+    d = s.count("(") - s.count(")")
+    return s + ")" * d if d > 0 else s     # los paréntesis que faltan se cierran solos
+
+
+def _row_str0(row):
+    items, out, i = _dec_items(row.items), [], 0
     while i < len(items):
         it = items[i]
         if isinstance(it, Node):
@@ -1549,7 +1797,7 @@ def rkm_text(s):
 
 
 def to_float(text, deg=True, mem=None, ans=0):
-    t = text.strip().replace(",", ".") if re.fullmatch(r"[-+]?\d+,\d+", text.strip()) else text.strip()
+    t = _dec_text(text.strip())
     if not t:
         raise ValueError("campo vacío")
     t = rkm_text(pre(t))
@@ -1600,6 +1848,15 @@ E96 = [1.00, 1.02, 1.05, 1.07, 1.10, 1.13, 1.15, 1.18, 1.21, 1.24, 1.27, 1.30, 1
        4.22, 4.32, 4.42, 4.53, 4.64, 4.75, 4.87, 4.99, 5.11, 5.23, 5.36, 5.49, 5.62, 5.76, 5.90, 6.04, 6.19, 6.34, 6.49, 6.65,
        6.81, 6.98, 7.15, 7.32, 7.50, 7.68, 7.87, 8.06, 8.25, 8.45, 8.66, 8.87, 9.09, 9.31, 9.53, 9.76]
 SERIES = {"E12": E12, "E24": E24, "E96": E96}
+
+
+_nums0 = nums
+
+
+def nums(text):
+    if DEC["comma"]:
+        return [to_float(p) for p in re.split(r"[;\s]+", text.strip()) if p]
+    return _nums0(text.replace(";", ","))
 
 
 def nearest(x, ser="E24"):
@@ -4211,7 +4468,7 @@ DEFAULTS = dict(theme="Oscuro", style="Redondeado", deco="Ninguna", kfont="Sans"
                 konami=False, ovx=[], geometry="", res_digits=10, res_mode="Exacto", out_fmt="Auto", thou="Ninguno", calc_fmt="Prefijo SI", show_status=True, doom_dir="", info_sections=None, info_collapsed=[], info_mode="Lateral", info_digits=50, info_auto=False, info_range=10, info_open=False, decsep=".", res_size=100,
                 res_align="Derecha", disp_scale=100, disp_h=0, cursor_blink=True, cursor_ms=530, cursor_w=2, key_gap=5,
                 key_radius=26, key_font=100, opacity=100, topmost=False, deg=True, auto_exit_pow=False, confirm=True,
-                show_shift=True, hover=True, hist_max=200, last_calc="")
+                show_shift=True, hover=True, hist_max=200, last_calc="", paren_mode="Libre", paren_auto=True, argsep=",")
 load_plugins()
 
 def load_json(path):
@@ -4279,7 +4536,7 @@ ACTDESC = {"SHIFT": "activa las funciones en color (también tocando la tecla Sh
            "FUNCS": "funciones personalizadas", "L": "cursor a la izquierda", "R": "cursor a la derecha", "U": "cursor arriba / cálculo anterior del historial",
            "D": "cursor abajo / cálculo siguiente del historial", "DEL": "borra hacia atrás", "AC": "borra todo", "EQ": "calcula", "FR": "fracción (numerador arriba)",
            "PE": "exponente", "M+": "suma el último resultado a la memoria M", "M-": "resta el último resultado de la memoria M",
-           "T:→": "guarda el resultado en una variable (5→A)", "INFO": "panel de información del resultado: tipo de número, factorización, decimales, gráfico…", "T:Ans": "último resultado", "T:!": "factorial", "T:%": "porcentaje (÷100)"}
+           "T:→": "abre el menú de variables (A–F, M, r1…) y escribe →nombre; con = se guarda", "INFO": "panel de información del resultado: tipo de número, factorización, decimales, gráfico…", "T:Ans": "último resultado", "T:!": "factorial", "T:%": "porcentaje (÷100)"}
 HINT0 = "Pasá el mouse por una tecla para ver qué hace  ·  F1 ayuda  ·  clic derecho: copiar / pegar"
 
 
@@ -4342,7 +4599,7 @@ ATAJOS DE TECLADO
   Ctrl+K constantes · Ctrl+E calculadoras · Ctrl+G gráficos · Ctrl+H historial · Ctrl+M variables
   Ctrl+F funciones personalizadas · Ctrl+T cambiar tema · Ctrl+R DEG/RAD · Ctrl+D exacto/decimal
   Ctrl+, configuración · F1 ayuda · Ctrl+S y después una letra (A–F o M) guarda el último resultado en esa variable
-  Ctrl+P paleta de comandos (busca calculadoras, funciones, constantes, acciones y temas) · Ctrl+B Bode / Laplace · Ctrl+L espectro DFT / FFT
+  Ctrl+P paleta de comandos (busca calculadoras, funciones, constantes, acciones y temas) · Ctrl+B Bode / Laplace · Ctrl+L espectro DFT / FFT · Ctrl+Retroceso / Ctrl+Supr borran por términos · Ctrl+← / Ctrl+→ saltan de a términos · Ctrl+S guarda el resultado en una variable (r1, c4…)
   Tecla Shift sola = SHIFT de la calculadora
 
 VARIABLES
@@ -4361,6 +4618,7 @@ GRÁFICOS (Ctrl+G)
   Rueda = zoom en el cursor (Shift: solo x · Ctrl: solo y) · arrastrar = mover · clic derecho + arrastrar = zoom caja (Esc cancela) · doble clic = vista inicial
   clic central = ajustar Y · botones Mover / Zoom caja / ＋ / － / Guardar imagen · con el gráfico seleccionado: + − flechas 0 F · al mover se vuelve a muestrear.
   ✕ borra el texto de la función; si ya está vacía quita la fila (Shift+clic la quita siempre). «+ función» agrega otra.
+  Cursor: elegí la función, escribí x y «→ y» (o y y «→ x», con ◀ ▶ para las demás soluciones). La herramienta «Cursor» lo pone con un clic sobre la curva; ← → lo mueven de a un píxel.
   Raíces, extremos e intersecciones se marcan y se listan abajo; f′, f″ y ∫f de la función elegida; escala log, 1:1, grados/radianes.
   El botón Ejemplos carga casos listos. El botón «↗ Gráficos» del panel de información abre el resultado actual acá.
   Al cerrar la ventana se guarda lo último que graficaste (funciones, rangos, opciones y parámetros) y vuelve igual al reabrir; Bode y Espectro también.
@@ -5196,6 +5454,13 @@ class Calc:
         self.root.after(30, show)
 
     def draw(self):
+        DEC["comma"] = self.set.get("decsep", ".") == ","
+        DEC["sep"] = self.set.get("argsep", ",")
+        PCFG["free"] = self.set.get("paren_mode", "Libre") == "Libre"
+        PCFG["auto"] = bool(self.set.get("paren_auto", True))
+        if not getattr(self, "_qol", False):
+            self._qol = True
+            install_entry_qol(self.root)
         W, H = max(self.cv.winfo_width(), 300), int(self.cv.cget("height"))
         self.view.render(self.th, W, H)
         self.cur_on = True
@@ -5559,6 +5824,12 @@ class Calc:
         a = k[3] if (self.shift and k[3]) else k[2]
         if a != "SHIFT":
             self.shift = False
+        if a == "T:→":
+            self.sto_menu()                    # tecla STO: menú de variables
+            self.draw()
+            return
+        if a == "T:," and DEC["comma"]:
+            a = "T:;"                          # con coma decimal, la tecla "," del teclado separa argumentos
         self.run(a)
         self.draw()
 
@@ -6064,8 +6335,7 @@ class Calc:
         if ctrl:
             k = ks.lower()
             if k == "s":
-                self.sto_wait = True
-                self.toast("Guardar el resultado en: A B C D E F M")
+                self.sto_prompt()
             elif k == "z":
                 (self.do_redo if e.state & 1 else self.do_undo)()
             elif k == "y":
@@ -6074,6 +6344,14 @@ class Calc:
                 self.copy_result("latex" if e.state & 1 else "plain")
             elif k == "v":
                 self.paste()
+            elif ks == "BackSpace":
+                self.term_del(-1)
+            elif ks == "Delete":
+                self.term_del(1)
+            elif ks == "Left":
+                self.term_move(-1)
+            elif ks == "Right":
+                self.term_move(1)
             elif k == "n":
                 self.run("FMT")
             elif ks in ("Return", "KP_Enter"):
@@ -6879,7 +7157,7 @@ class Calc:
 
         def num(txt, d=0.0):
             try:
-                t_ = rkm_text(pre(txt.strip()))
+                t_ = rkm_text(_pre_in(txt.strip()))
                 return float(sp.N(parse_expr(t_ + ")" * max(0, t_.count("(") - t_.count(")")), local_dict=make_env(False, {}, 0), transformations=TRANS)))
             except Exception:
                 return d
@@ -6891,7 +7169,7 @@ class Calc:
             notes.configure(state="disabled")
 
         def parse():
-            t_ = rkm_text(pre(vH.get()))
+            t_ = rkm_text(_pre_in(vH.get()))
             t_ += ")" * max(0, t_.count("(") - t_.count(")"))
             e = parse_expr(t_, local_dict=make_env(False, {}, 0), transformations=TRANS)
             if not isinstance(e, sp.Expr):
@@ -7252,7 +7530,7 @@ class Calc:
 
         def num(txt, d):
             try:
-                t_ = rkm_text(pre(txt.strip()))
+                t_ = rkm_text(_pre_in(txt.strip()))
                 return float(sp.N(parse_expr(t_ + ")" * max(0, t_.count("(") - t_.count(")")), local_dict=make_env(False, {}, 0), transformations=TRANS)))
             except Exception:
                 return d
@@ -7271,12 +7549,12 @@ class Calc:
             fs = max(num(vfs.get(), 1000.0), 1e-9)
             data = tdat.get("1.0", "end").strip()
             if data:
-                xs = np.array([float(sp.N(parse_expr(rkm_text(pre(p)), local_dict=make_env(False, {}, 0), transformations=TRANS))) for p in re.split(r"[;,\s]+", data) if p])
+                xs = np.array([float(sp.N(parse_expr(rkm_text(_pre_in(p)), local_dict=make_env(False, {}, 0), transformations=TRANS))) for p in re.split(r"[;\s]+" if DEC["comma"] else r"[;,\s]+", data) if p])
                 if xs.size < 4:
                     raise ValueError("Hacen falta al menos 4 muestras.")
                 return xs, fs, "datos"
             n = int(max(8, min(num(vn.get(), 1000), 131072)))
-            t_ = rkm_text(pre(vexpr.get()))
+            t_ = rkm_text(_pre_in(vexpr.get()))
             t_ += ")" * max(0, t_.count("(") - t_.count(")"))
             env = make_env(False, self.mem, self.ans)
             env["fs"] = fs
@@ -7416,6 +7694,158 @@ class Calc:
         self.skins[-1] = (w, plot)
         plot()
 
+    def term_del(self, d):
+        if getattr(self, "busy", False):
+            return
+        if self.err or self.fresh:
+            if d < 0:
+                self.run("DEL")
+            return
+        try:
+            self.push_undo()
+        except TypeError:
+            pass
+        self.ed.del_term(d)
+
+    def sto_menu(self):
+        """Tecla STO: menú con las variables (A–F, M y las tuyas, como r1) y «Nueva variable…»."""
+        t = self.th
+        m = tk.Menu(self.root, tearoff=0, bg=t["disp"], fg=t["fg"], activebackground=t["op"], activeforeground=t["opfg"], font=("Courier", 11))
+
+        def show(v):
+            try:
+                return str(sp.N(v, 6)) if isinstance(v, sp.Basic) and not v.free_symbols else str(v)
+            except Exception:
+                return "?"
+        for n in list(VARS) + sorted(UVARS):
+            m.add_command(label=f"{n:<8} = {show(self.mem.get(n, 0))}"[:44], command=lambda n=n: self.sto_to(n))
+        m.add_separator()
+        m.add_command(label="Nueva variable…", command=self.sto_new)
+        try:
+            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        finally:
+            m.grab_release()
+
+    def sto_to(self, name):
+        if not self.ed.root.items:
+            self.run("T:Ans")
+        self.run("T:→")
+        for ch in name:
+            self.run("T:" + ch)
+        self.draw()
+
+    def sto_new(self):
+        from tkinter import simpledialog
+        n = simpledialog.askstring("Nueva variable", "Nombre (letras y números, mínimo 2 caracteres; ej: r1, vout):", parent=self.root)
+        n = (n or "").strip()
+        if not n:
+            return
+        if n in VARS or valid_uvar(n):
+            self.sto_to(n)
+        else:
+            self.toast("Nombre no válido (mínimo 2 letras/números; no puede ser pi, Ans…)")
+
+    def sto_prompt(self):
+        """Ctrl+S: guarda el resultado en la variable que escribas (A–F, M o cualquier nombre: r1, c4, vout…)."""
+        if getattr(self, "busy", False):
+            return
+        if self.ed.root.items and not self.fresh and not self.err:
+            self.equals()                              # si hay algo escrito sin calcular, primero se calcula
+        if self.err or self.last is None:
+            self.toast("No hay nada para guardar: calculá algo primero")
+            return
+        val = self.ans
+        t = self.th
+        try:
+            vtxt = str(sp.N(val, 8)) if isinstance(val, sp.Basic) and not val.free_symbols else str(val)
+        except Exception:
+            vtxt = str(val)
+        w = self.win("Guardar en variable", "380x300")
+        w.columnconfigure(0, weight=1)
+        w.rowconfigure(2, weight=1)
+        tk.Label(w, text=f"Guardar  {vtxt[:40]}  en:", anchor="w", font=("Helvetica", 11, "bold")).grid(row=0, column=0, sticky="we", padx=10, pady=(10, 2))
+        vn = tk.StringVar()
+        e = tk.Entry(w, textvariable=vn, font=("Courier", 14))
+        e.grid(row=1, column=0, sticky="we", padx=10)
+        lb = tk.Listbox(w, font=("Courier", 11), activestyle="none", exportselection=False, bg=t["disp"], fg=t["fg"], selectbackground=t["op"],
+                        selectforeground=t["opfg"], highlightthickness=1, highlightbackground=t["mute"], relief="flat")
+        lb.grid(row=2, column=0, sticky="nsew", padx=10, pady=6)
+        msg = tk.Label(w, text="Enter guarda · Esc cancela · ↑ ↓ elige · Tab completa", anchor="w", font=("Helvetica", 9))
+        msg.grid(row=3, column=0, sticky="we", padx=10, pady=(0, 8))
+        ST = dict(names=[])
+
+        def show(v):
+            try:
+                return str(sp.N(v, 6)) if isinstance(v, sp.Basic) and not v.free_symbols else str(v)
+            except Exception:
+                return "?"
+
+        def fill(*_):
+            q = vn.get().strip().lower()
+            ST["names"] = [n for n in list(VARS) + sorted(UVARS) if n.lower().startswith(q)]
+            lb.delete(0, "end")
+            for n in ST["names"]:
+                lb.insert("end", f"{n:<8} = {show(self.mem.get(n, 0))}"[:44])
+            if not ST["names"]:
+                lb.insert("end", "(variable nueva)")
+            else:
+                lb.selection_set(0)
+            msg.configure(text="Enter guarda · Esc cancela · ↑ ↓ elige · Tab completa", fg=t["fg"])
+
+        def move(d):
+            if not ST["names"]:
+                return "break"
+            cur = (lb.curselection() or (0,))[0]
+            nxt = max(0, min(len(ST["names"]) - 1, cur + d))
+            lb.selection_clear(0, "end")
+            lb.selection_set(nxt)
+            lb.see(nxt)
+            return "break"
+
+        def complete(_=None):
+            sel = lb.curselection()
+            if ST["names"] and sel:
+                vn.set(ST["names"][sel[0]])
+                e.icursor("end")
+                fill()
+            return "break"
+
+        def accept(_=None):
+            n = vn.get().strip()
+            if not n:
+                sel = lb.curselection()
+                n = ST["names"][sel[0]] if ST["names"] and sel else ""
+            if len(n) == 1 and n.upper() in VARS:
+                n = n.upper()
+            if n not in VARS and not valid_uvar(n):
+                msg.configure(text="Nombre no válido: letras y números, mínimo 2 caracteres (r1, c4, vout)", fg=t["err"])
+                return "break"
+            self.mem[n] = val
+            if n not in VARS:
+                UVARS.add(n)
+            self.save_data()
+            w.destroy()
+            self.toast(f"{n} = {vtxt[:30]}")
+            self.draw()
+            return "break"
+        vn.trace_add("write", fill)
+        e.bind("<Down>", lambda ev: move(1))
+        e.bind("<Up>", lambda ev: move(-1))
+        e.bind("<Tab>", complete)
+        e.bind("<Return>", accept)
+        e.bind("<KP_Enter>", accept)
+        lb.bind("<Double-Button-1>", lambda ev: (complete(), accept()))
+        w.bind("<Escape>", lambda ev: w.destroy())
+        fill()
+        self.finish(w)
+        e.focus_force()
+
+    def term_move(self, d):
+        if getattr(self, "busy", False) or self.err:
+            return
+        self.fresh = False
+        self.ed.jump_term(d)
+
     def open_settings(self, tab=None):
         w = self.win("Configuración", "600x560")
         nb = ttk.Notebook(w)
@@ -7451,7 +7881,8 @@ class Calc:
         add(f, "out_fmt", "Formato de salida", "choice", OUT_FMTS)
         add(f, "thou", "Separador de miles", "choice", ["Ninguno", "Espacio"])
         add(f, "calc_fmt", "Formato en las calculadoras", "choice", OUT_FMTS)
-        add(f, "decsep", "Separador decimal", "choice", [".", ","])
+        add(f, "decsep", "Separador decimal (entrada y resultado)", "choice", [".", ","])
+        add(f, "argsep", "Separador de argumentos (con coma decimal siempre es «;»)", "choice", [",", ";"])
         add(f, "res_size", "Tamaño del resultado (%)", "num", lo=60, hi=170)
         add(f, "res_align", "Alineación", "choice", ["Derecha", "Izquierda"])
         f = tab("Entrada y cursor")
@@ -7460,6 +7891,8 @@ class Calc:
         add(f, "cursor_ms", "Velocidad del titileo (ms)", "num", lo=200, hi=1500)
         add(f, "cursor_w", "Grosor del cursor", "num", lo=1, hi=6)
         add(f, "auto_exit_pow", "Salir del exponente al escribir + − × ÷", "bool")
+        add(f, "paren_mode", "Paréntesis", "choice", ["Libre", "Estructurado"])
+        add(f, "paren_auto", "Cerrar paréntesis automáticamente (modo Libre)", "bool")
         f = tab("Teclado")
         add(f, "key_gap", "Separación entre teclas (%)", "num", lo=0, hi=15)
         add(f, "key_radius", "Redondeo de las esquinas (%)", "num", lo=0, hi=50)
@@ -7552,8 +7985,12 @@ class Calc:
                 pass
         tb = _NoTB()
         vtool = tk.StringVar(value="pan")
-        tbar = tk.Frame(w)
-        tbar.grid(row=5, column=0, sticky="we", padx=8)
+        tbar_outer = tk.Frame(w)
+        tbar_outer.grid(row=5, column=0, sticky="we", padx=8)
+        tbar, cbar, cbar2 = tk.Frame(tbar_outer), tk.Frame(tbar_outer), tk.Frame(tbar_outer)
+        tbar.pack(fill="x")
+        cbar.pack(fill="x", pady=(3, 0))
+        cbar2.pack(fill="x")
         bot = tk.Frame(w)
         bot.grid(row=6, column=0, sticky="we", padx=8, pady=(2, 8))
         bot.columnconfigure(0, weight=1)
@@ -7573,7 +8010,7 @@ class Calc:
                 return default
 
         def evalf(txt):
-            t = pre(txt)
+            t = _pre_in(txt)
             t += ")" * max(0, t.count("(") - t.count(")"))
             return parse_expr(t, local_dict=make_env(vdeg.get(), self.mem, self.ans), transformations=TRANS)
 
@@ -7862,7 +8299,7 @@ class Calc:
                 self.ui["graph"] = dict(rows=[[vt.get(), bool(ven.get())] for ven, vt, e, sw in rows], x=[vxa.get(), vxb.get()], y=[vya.get(), vyb.get()],
                                         opts={k: bool(v.get()) for k, v in O.items()}, base=vbase.get(), deg=bool(vdeg.get()), home=list(ST["home"]),
                                         params={n: float(v.get()) for n, v in ST["pv"].items()}, pr=vpr.get(),
-                                        size=f"{w.winfo_width()}x{w.winfo_height()}")
+                                        size=f"{w.winfo_width()}x{w.winfo_height()}", probe=probe_state())
                 import time as _t
                 if _t.time() - ST.get("ts", 0) > 5:
                     ST["ts"] = _t.time()
@@ -8163,7 +8600,7 @@ class Calc:
         def end_box(apply):
             bx, ST["box"] = ST["box"], None
             tw.delete("zbox")
-            tw.configure(cursor="crosshair" if vtool.get() == "box" else "")
+            tw.configure(cursor="crosshair" if vtool.get() in ("box", "cur") else "")
             if not bx or not apply or ST["ax"] is None:
                 return
             ax = ST["ax"]
@@ -8183,6 +8620,10 @@ class Calc:
                 reset_all()
             elif ev.button == 2:
                 fit_button()
+            elif ev.button == 1 and vtool.get() == "cur":
+                ST["probing"] = True
+                if ev.xdata is not None:
+                    probe_set_x(ev.xdata, silent=True)
             elif ev.button == 3 or (ev.button == 1 and vtool.get() == "box"):
                 bb = ax.bbox
                 ST["box"] = dict(x0=min(max(ev.x, bb.x0), bb.x1), y0=min(max(ev.y, bb.y0), bb.y1), x=ev.x, y=ev.y, g0=(tw.canvasx(ev.guiEvent.x), tw.canvasy(ev.guiEvent.y)))
@@ -8192,6 +8633,9 @@ class Calc:
 
         def on_drag(ev):
             ax, bx = ST["ax"], ST["box"]
+            if ST.get("probing") and ax is not None and ev.xdata is not None:
+                probe_set_x(ev.xdata, silent=True)
+                return
             if bx and ax is not None and ev.x is not None:
                 bb = ax.bbox
                 bx["x"], bx["y"] = min(max(ev.x, bb.x0), bb.x1), min(max(ev.y, bb.y0), bb.y1)
@@ -8217,17 +8661,21 @@ class Calc:
                 ax.set_ylim(ya - dy, yb - dy)
 
         def on_release(ev):
+            ST["probing"] = False
             if ST["box"]:
                 end_box(True)
             if ST["pan"]:
                 ST["pan"] = None
-                tw.configure(cursor="crosshair" if vtool.get() == "box" else "")
+                tw.configure(cursor="crosshair" if vtool.get() in ("box", "cur") else "")
 
         def on_key(ev):
             ax = ST["ax"]
             if ax is None or ST["is3d"]:
                 return
             k = ev.keysym
+            if vtool.get() == "cur" and ST["cur"] and k in ("Left", "Right"):
+                probe_step((-1 if k == "Left" else 1) * (10 if ev.state & 1 else 1))
+                return "break"
             if k in ("plus", "equal", "KP_Add"):
                 zoom_step(0.8)
             elif k in ("minus", "KP_Subtract", "underscore"):
@@ -8269,8 +8717,9 @@ class Calc:
         w.bind("<Button-4>", on_wheel, "+")
         w.bind("<Button-5>", on_wheel, "+")
         tw.bind("<KeyPress>", on_key, "+")
-        for txt, val in (("Mover", "pan"), ("Zoom caja", "box")):
-            tk.Radiobutton(tbar, text=txt, variable=vtool, value=val, indicatoron=False, padx=8, command=lambda: tw.configure(cursor="crosshair" if vtool.get() == "box" else "")).pack(side="left", padx=2)
+        tw.bind("<Enter>", lambda ev: None if isinstance(w.focus_get(), (tk.Entry, tk.Text, ttk.Combobox)) else tw.focus_set(), "+")
+        for txt, val in (("Mover", "pan"), ("Zoom caja", "box"), ("Cursor", "cur")):
+            tk.Radiobutton(tbar, text=txt, variable=vtool, value=val, indicatoron=False, padx=8, command=lambda: tw.configure(cursor="crosshair" if vtool.get() in ("box", "cur") else "")).pack(side="left", padx=2)
         for txt, cmd in (("＋", lambda: zoom_step(0.8)), ("－", lambda: zoom_step(1.25)), ("Guardar imagen…", save_image)):
             tk.Button(tbar, text=txt, command=cmd, padx=8).pack(side="left", padx=2)
         tk.Label(tbar, text="  clic central: ajustar Y · con el gráfico seleccionado: + − flechas 0 F", font=("Helvetica", 9)).pack(side="left", padx=6)
@@ -8307,6 +8756,259 @@ class Calc:
             add_row()
             add_row()
         set_notes([])
+        # -------------------------------------------------------- cursor: poné x y te dice y, o poné y y te dice x
+        saved_pr = saved.get("probe") or {}
+        vpf, vpx, vpy = tk.StringVar(value=saved_pr.get("fn", "")), tk.StringVar(value=saved_pr.get("x", "")), tk.StringVar(value=saved_pr.get("y", ""))
+        ST["cur"], ST["cur_art"], ST["cur_pend"] = None, [], saved_pr.get("mode") or None
+
+        def ntxt(v, d=14):
+            s = f"{float(v):.{d}g}"
+            return s.replace(".", ",") if DEC["comma"] else s
+
+        def ptxt(e):
+            s = re.sub(r"\bpi\b", "π", str(e).replace("**", "^"))
+            return s.replace(".", ",") if DEC["comma"] else s
+
+        def probe_say(msg):
+            lbl_probe.configure(text=msg)
+
+        def probe_names():
+            names = [i["name"] for i in ST["items"] if i["kind"] == "fx"]
+            cbf.configure(values=names)
+            if vpf.get() not in names:
+                vpf.set(names[0] if names else "")
+
+        def probe_item():
+            return next((i for i in ST["items"] if i["kind"] == "fx" and i["name"] == vpf.get()), None)
+
+        def probe_eval(it, xe):
+            """(y numérico, y exacto o None) de la función it en x = xe (número de sympy)."""
+            xv = float(sp.N(xe, 20))
+            yv = float(g_eval(it["fn"], (np.array([xv]),), vals(it))[0])
+            ex = None
+            if not it["syms"]:
+                ye = tmo(lambda: sp.simplify(it["expr"].subs(X, xe)), 2.0)
+                if ye is not None and ye.is_real is not False and not ye.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
+                    if not np.isfinite(yv):
+                        yv = float(sp.N(ye, 20))
+                    if not (ye.is_Float or ye.is_Integer):
+                        ex = ye
+            return yv, ex
+
+        def probe_visible(x, y):
+            ax = ST["ax"]
+            if ax is None or ST["is3d"]:
+                return
+            xa, xb = ax.get_xlim()
+            ya, yb = ax.get_ylim()
+            if not (xa <= x <= xb):
+                ax.set_xlim(x - (xb - xa) / 2, x + (xb - xa) / 2)
+            if np.isfinite(y) and not (ya <= y <= yb):
+                if O["logy"].get() and y > 0:
+                    k = math.sqrt(yb / ya)
+                    ax.set_ylim(y / k, y * k)
+                elif not O["logy"].get():
+                    ax.set_ylim(y - (yb - ya) / 2, y + (yb - ya) / 2)
+
+        def probe_show():
+            p = ST["cur"]
+            if not p:
+                probe_say("")
+                bprev.configure(state="disabled")
+                bnext.configure(state="disabled")
+                lbl_n.configure(text="")
+                return
+            xs = ntxt(p["x"]) + (f"  = {ptxt(p['xe'])}" if p.get("xe") is not None else "")
+            ys = ntxt(p["y"]) if np.isfinite(p["y"]) else "no definida"
+            if p.get("ye") is not None:
+                ys += f"  = {ptxt(p['ye'])}"
+            if p["mode"] == "x":
+                probe_say(f"{p['item']}:   x = {xs}   →   y = {ys}")
+            else:
+                n = len(p["sols"])
+                probe_say(f"{p['item']}:   y = {ntxt(p['y'])}{('  = ' + ptxt(p['yt'])) if p.get('yt') is not None else ''}   →   x = {xs}")
+                lbl_n.configure(text=f"{p['k'] + 1}/{n}")
+            many = p["mode"] == "y" and len(p["sols"]) > 1
+            bprev.configure(state="normal" if many else "disabled")
+            bnext.configure(state="normal" if many else "disabled")
+            if p["mode"] == "x":
+                lbl_n.configure(text="")
+
+        def probe_draw():
+            for a in ST["cur_art"]:
+                g_rm(a)
+            ST["cur_art"] = []
+            ax, p = ST["ax"], ST["cur"]
+            if ax is None or ST["is3d"] or not p or not (np.isfinite(p["x"]) and np.isfinite(p["y"])):
+                cv.draw_idle()
+                return
+            t, c = self.th, "#ffd60a"
+            arts = [ax.axvline(p["x"], color=c, lw=1.1, ls="--", alpha=0.9, zorder=8), ax.axhline(p["y"], color=c, lw=1.1, ls="--", alpha=0.9, zorder=8),
+                    ax.plot([p["x"]], [p["y"]], "o", ms=8, mfc=c, mec=t["fg"], zorder=9)[0],
+                    ax.annotate(f"x = {ntxt(p['x'], 10)}\ny = {ntxt(p['y'], 10)}", (p["x"], p["y"]), textcoords="offset points", xytext=(10, 10), fontsize=9,
+                                color=t["fg"], zorder=10, bbox=dict(boxstyle="round,pad=0.3", fc=t["disp"], ec=c, alpha=0.92))]
+            ST["cur_art"] = arts
+            cv.draw_idle()
+
+        def probe_refresh():
+            """Si cambian los parámetros (deslizadores) o la función, recalcula el punto del cursor."""
+            p, it = ST["cur"], probe_item()
+            if not p or it is None or p["item"] != it["name"]:
+                return
+            if p["mode"] == "x":
+                y = float(g_eval(it["fn"], (np.array([p["x"]]),), vals(it))[0])
+                if it["syms"] and (not np.isfinite(y) or abs(y - p["y"]) > 1e-12 * (1 + abs(y))):
+                    p["y"], p["ye"] = y, None
+                    vpy.set(ntxt(y) if np.isfinite(y) else "—")
+                    probe_show()
+
+        def probe_set_x(xv, xe=None, silent=False):
+            it = probe_item()
+            if it is None:
+                probe_say("No hay una función y = f(x) para el cursor.")
+                return
+            if xe is None:
+                xe = sp.Float(xv, 17)
+            yv, ye = probe_eval(it, xe)
+            ST["cur"] = dict(mode="x", item=it["name"], x=float(xv), y=yv, xe=None if (xe.is_Float or xe.is_Integer) else xe, ye=ye, sols=[], k=0)
+            vpx.set(ntxt(xv))
+            vpy.set(ntxt(yv) if np.isfinite(yv) else "—")
+            if not silent:
+                probe_visible(float(xv), yv)
+            probe_show()
+            probe_draw()
+
+        def probe_solve(yt):
+            it = probe_item()
+            if it is None:
+                probe_say("No hay una función y = f(x) para el cursor.")
+                return
+            ye = sp.sympify(evalf(yt))
+            if ye.free_symbols:
+                raise ValueError("y tiene que ser un número")
+            yv = float(sp.N(ye, 20))
+            ax = ST["ax"]
+            xa, xb = ax.get_xlim()
+            span = xb - xa
+            f = callf(it)
+            roots = []
+            for mult, npts in ((1, 6001), (12, 24001)):          # primero la vista y el doble a cada lado; si no hay, un rango mucho más ancho
+                xs = np.linspace(xa - mult * span, xb + mult * span, npts)
+                roots = g_roots(lambda a: f(a) - yv, xs, f(xs) - yv)
+                if roots:
+                    break
+            ex = []
+            if not it["syms"]:
+                sol = tmo(lambda: sp.solve(sp.Eq(it["expr"], ye), X), 2.5)
+                for s_ in (sol or []):
+                    try:
+                        if s_.is_real is not False and not s_.has(sp.I) and not s_.has(sp.CRootOf, sp.RootOf):
+                            ex.append(s_)
+                    except Exception:
+                        pass
+            sols = []
+            for r in roots:
+                m = next((s_ for s_ in ex if abs(float(sp.N(s_, 20)) - r) < 1e-7 * (1 + abs(r))), None)
+                sols.append((float(sp.N(m, 20)) if m is not None else r, None if (m is None or m.is_Float or m.is_Integer) else m))
+            for s_ in ex:                                           # soluciones exactas que la búsqueda numérica no vio (fuera del rango)
+                sv = float(sp.N(s_, 20))
+                if all(abs(sv - q[0]) > 1e-7 * (1 + abs(sv)) for q in sols):
+                    sols.append((sv, None if (s_.is_Float or s_.is_Integer) else s_))
+            sols.sort(key=lambda q: q[0])
+            if not sols:
+                ST["cur"] = None
+                probe_show()
+                probe_draw()
+                probe_say(f"{it['name']}: no encuentro x con y = {ntxt(yv)} cerca de la vista (probá ampliarla).")
+                return
+            ref = ST["cur"]["x"] if ST["cur"] else (xa + xb) / 2
+            k = min(range(len(sols)), key=lambda j: abs(sols[j][0] - ref))
+            ST["cur"] = dict(mode="y", item=it["name"], x=sols[k][0], y=yv, xe=sols[k][1], ye=None, yt=None if (ye.is_Float or ye.is_Integer) else ye, sols=sols, k=k)
+            probe_apply_k()
+
+        def probe_apply_k():
+            p = ST["cur"]
+            x, xe = p["sols"][p["k"]]
+            p["x"], p["xe"] = x, xe
+            vpx.set(ntxt(x))
+            probe_visible(x, p["y"])
+            probe_show()
+            probe_draw()
+
+        def probe_cycle(d):
+            p = ST["cur"]
+            if p and p["mode"] == "y" and len(p["sols"]) > 1:
+                p["k"] = (p["k"] + d) % len(p["sols"])
+                probe_apply_k()
+
+        def probe_from(which, quiet=False):
+            try:
+                if which == "x":
+                    xe = sp.sympify(evalf(vpx.get().strip()))
+                    if xe.free_symbols or not xe.is_real:
+                        raise ValueError("x tiene que ser un número real")
+                    probe_set_x(float(sp.N(xe, 20)), xe, silent=quiet)
+                else:
+                    probe_solve(vpy.get().strip())
+            except Exception as ex:
+                probe_say(f"No pude calcular: {str(ex)[:70]}")
+
+        def probe_clear():
+            ST["cur"] = None
+            vpx.set("")
+            vpy.set("")
+            probe_show()
+            probe_draw()
+
+        def probe_step(n):
+            ax, p = ST["ax"], ST["cur"]
+            if ax is not None and p:
+                probe_set_x(p["x"] + n * (ax.get_xlim()[1] - ax.get_xlim()[0]) / max(ax.bbox.width, 1.0), silent=True)
+
+        def probe_state():
+            p = ST["cur"]
+            return dict(fn=vpf.get(), x=vpx.get(), y=vpy.get(), mode=(p["mode"] if p else ""))
+
+        tk.Label(cbar, text="Cursor:").pack(side="left", padx=(2, 4))
+        cbf = ttk.Combobox(cbar, textvariable=vpf, values=[], state="readonly", width=6)
+        cbf.pack(side="left")
+        cbf.bind("<<ComboboxSelected>>", lambda e: probe_from("y" if (ST["cur"] and ST["cur"]["mode"] == "y") else "x") if ST["cur"] else None)
+        tk.Label(cbar, text="  x =").pack(side="left")
+        eX = tk.Entry(cbar, textvariable=vpx, width=15, font=("Courier", 11))
+        eX.pack(side="left", padx=2)
+        eX.bind("<Return>", lambda e: probe_from("x"))
+        tk.Button(cbar, text="→ y", command=lambda: probe_from("x"), padx=5).pack(side="left", padx=(0, 6))
+        tk.Label(cbar, text="y =").pack(side="left")
+        eY = tk.Entry(cbar, textvariable=vpy, width=15, font=("Courier", 11))
+        eY.pack(side="left", padx=2)
+        eY.bind("<Return>", lambda e: probe_from("y"))
+        tk.Button(cbar, text="→ x", command=lambda: probe_from("y"), padx=5).pack(side="left", padx=(0, 6))
+        bprev = tk.Button(cbar, text="◀", command=lambda: probe_cycle(-1), padx=4, state="disabled")
+        bprev.pack(side="left")
+        lbl_n = tk.Label(cbar, text="", width=5)
+        lbl_n.pack(side="left")
+        bnext = tk.Button(cbar, text="▶", command=lambda: probe_cycle(1), padx=4, state="disabled")
+        bnext.pack(side="left")
+        tk.Button(cbar, text="Quitar", command=probe_clear, padx=5).pack(side="left", padx=6)
+        lbl_probe = tk.Label(cbar2, anchor="w", text="", font=("Helvetica", 10, "bold"))
+        lbl_probe.pack(side="left", fill="x", expand=True, padx=4)
+        _paint0, _rebuild0 = paint, rebuild
+
+        def paint():
+            _paint0()
+            probe_refresh()
+            probe_draw()
+
+        def rebuild():
+            _rebuild0()
+            probe_names()
+            if ST["cur_pend"]:
+                mode, ST["cur_pend"] = ST["cur_pend"], None
+                probe_from(mode, quiet=True)
+            elif ST["cur"]:
+                probe_from("y" if ST["cur"]["mode"] == "y" else "x", quiet=True)
+        self._gw["probe"] = dict(ex=eX, ey=eY, cb=cbf, label=lbl_probe, prev=bprev, next=bnext, count=lbl_n, clear=probe_clear, state=probe_state)
+
         self.finish(w)
         lbl_cur.configure(fg=self.th["mute"])
         self._gw.update(set=set_expr, st=ST, redraw=redraw, rebuild=rebuild, rows=rows, rwid=rwid, del_row=del_row, add_row=add_row, opts=O, fig=fig, example=example, paint=paint, tb=tb, tw=tw, cv=cv, save_image=save_image,
